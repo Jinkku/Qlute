@@ -13,7 +13,7 @@ using System.IO;
 public static class BeatmapCache
 {
 	private const int Magic = 0x51424331; // "QBC1"
-	private const int Version = 7; // 2: pp v3, 3: steeper pp curve, 4: level = f(pp) 1..100, 5: level curve 0.8, 6: pp scale 1.13, 7: re-parse maps cached under a comma-decimal culture
+	private const int Version = 9; // 2: pp v3, 3: steeper pp curve, 4: level = f(pp) 1..100, 5: level curve 0.8, 6: pp scale 1.13, 7: re-parse maps cached under a comma-decimal culture, 8: Taiko / Tap! pp, 9: no Mode line = osu! map, pp only in modes a map converts to
 
 	public static string FilePath => SettingsOperator.homedir + "/beatmapcache.bin";
 
@@ -43,8 +43,8 @@ public static class BeatmapCache
 					NoteCount = r.ReadInt32(), GameModeID = r.ReadInt32(),
 					pp = r.ReadSingle(), Bpm = r.ReadSingle(), PreviewTime = r.ReadSingle(),
 					Timetotal = r.ReadSingle(), Accuracy = r.ReadSingle(),
+					PpTaiko = r.ReadSingle(), PpTap = r.ReadSingle(),
 				};
-				b.Levelrating = SettingsOperator.GetLevelRating(b.pp);
 				result[path] = (stamp, b);
 			}
 		}
@@ -78,6 +78,7 @@ public static class BeatmapCache
 					}
 					w.Write(b.KeyCount); w.Write(b.BeatmapID); w.Write(b.BeatmapSetID); w.Write(b.NoteCount); w.Write(b.GameModeID);
 					w.Write(b.pp); w.Write(b.Bpm); w.Write(b.PreviewTime); w.Write(b.Timetotal); w.Write(b.Accuracy);
+					w.Write(b.PpTaiko); w.Write(b.PpTap);
 				}
 			}
 			File.Move(tmp, FilePath, overwrite: true);

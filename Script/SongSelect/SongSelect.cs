@@ -398,7 +398,7 @@ public partial class SongSelect : Control
 		// Rebuilding these strings and calling into GDScript every frame is expensive; only do it when something changed.
 		var state = (SettingsOperator.SessionConfig.BeatmapTitle, SettingsOperator.SessionConfig.BeatmapArtist,
 			SettingsOperator.SessionConfig.BeatmapMapper, SettingsOperator.SessionConfig.BeatmapDifficultyName,
-			SettingsOperator.Gameplaycfg.maxpp, ModsMulti.multiplier, SettingsOperator.SessionConfig.LevelRating,
+			SettingsOperator.Gameplaycfg.maxpp, ModsMulti.multiplier, SettingsOperator.SessionConfig.LevelRating, SettingsOperator.GetSelectedGameMode(),
 			SettingsOperator.SessionConfig.bpm, AudioPlayer.Instance.PitchScale, SettingsOperator.Gameplaycfg.TimeTotalGame,
 			SettingsOperator.Beatmaps.Count > 0, SettingsOperator.SessionConfig.SongID);
 		if (state.Equals(_songPanelState)) return;
@@ -634,6 +634,24 @@ public partial class SongSelect : Control
 			ApplyFilters(rebuildCards: removed);
 		}
 
+		// Every mode rates maps its own way: a new mode re-sorts, re-filters and relabels the levels.
+		int mode = SettingsOperator.GetSelectedGameMode();
+		if (mode != _ratedMode)
+		{
+			bool first = _ratedMode == int.MinValue;
+			_ratedMode = mode;
+			int id = SettingsOperator.SessionConfig.SongID;
+			if (id >= 0 && id < SettingsOperator.Beatmaps.Count)
+			{
+				SettingsOperator.SessionConfig.LevelRating = SettingsOperator.Beatmaps[id].Levelrating;
+				SettingsOperator.Gameplaycfg.maxpp = SettingsOperator.Beatmaps[id].PpFor(mode);
+			}
+			if (!first)
+			{
+				ApplyFilters();
+			}
+		}
+
 		scrollBar.MaxValue = Math.Max(1, FilteredIndices.Count);
 
 		if (!AnimationSong)
@@ -800,6 +818,12 @@ private void _Mods_show()
 			LanNetwork.Instance.FinishPick(SettingsOperator.SessionConfig.SongID);
 			return;
 		}
+		int playId = SettingsOperator.SessionConfig.SongID, playMode = SettingsOperator.GetSelectedGameMode();
+		if (playId >= 0 && playId < SettingsOperator.Beatmaps.Count && !SettingsOperator.Beatmaps[playId].PlayableIn(playMode))
+		{
+			Notify.Post("This beatmap can't be played in this gamemode.", Type: NotificationIcons.NotificationType.Warning);
+			return;
+		}
 		Sample.PlaySample("res://SelectableSkins/Slia/Sounds/play.wav");
 
 		AnimationScene(1);
@@ -844,6 +868,7 @@ private void _Mods_show()
 	private int _seenCollections = -1;
 	/// <summary>Library size when the list was last built: fewer = something was deleted (indices shifted).</summary>
 	private int _knownCount;
+	private int _ratedMode = int.MinValue;
 
 	private void BuildFilterUi()
 	{

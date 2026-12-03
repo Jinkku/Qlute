@@ -52,9 +52,15 @@ public class BeatmapLegend
 	/// </summary>
 	public string Version { get; set; } = null;
 	/// <summary>
-	/// old pp system
+	/// NoMod pp of an SS in Mania (pp v3, same as the server's beatmaps.pp).
 	/// </summary>
 	public float pp { get; set; } = 0.0f;
+	/// <summary>NoMod pp of an SS when played in Taiko (Game.HitObjectPerformance).</summary>
+	public float PpTaiko { get; set; } = 0.0f;
+	/// <summary>NoMod pp of an SS when played in Tap! (Game.HitObjectPerformance).</summary>
+	public float PpTap { get; set; } = 0.0f;
+	/// <summary>NoMod SS pp in a gamemode (0 Mania, 1 Taiko, 3 Tap!): every mode rates the map its own way.</summary>
+	public float PpFor(int mode) => mode switch { 1 => PpTaiko, 3 => PpTap, _ => pp };
 	/// <summary>
 	/// ppv2 value of every hit object. Loaded from the .osu on first use (gameplay), because the
 	/// startup cache only keeps the song-select metadata.
@@ -118,9 +124,9 @@ public class BeatmapLegend
 	/// </summary>
 	public float Timetotal { get; set; } = 0;
 	/// <summary>
-	/// Level for the beatmap.
+	/// Level for the beatmap in the gamemode picked in song select (from that mode's NoMod SS pp).
 	/// </summary>
-	public float Levelrating { get; set; } = 0.0f;
+	public float Levelrating => SettingsOperator.GetLevelRating(PpFor(SettingsOperator.GetSelectedGameMode()));
 	/// <summary>
 	/// Accuracy Difficulty for the beatmap
 	/// </summary>
@@ -157,6 +163,27 @@ public class BeatmapLegend
 	/// 3 = Tap! (WIP)
 	/// </summary>
 	public int GameModeID { get; set; } = 0;
+	/// <summary>
+	/// Whether a map made for <paramref name="native"/> can be played in <paramref name="mode"/> (0 Mania, 1 Taiko, 3 Tap!):
+	/// osu! (Tap!) maps convert to every mode, Mania maps to Mania and Taiko, Taiko maps only play as Taiko.
+	/// </summary>
+	public static bool Converts(int native, int mode) => native switch
+	{
+		1 => mode == 1,
+		0 => mode != 3,
+		_ => true,
+	};
+	/// <summary>Whether this map can be played in a gamemode (see <see cref="Converts"/>).</summary>
+	public bool PlayableIn(int mode) => Converts(GameModeID, mode);
+	/// <summary>Icon of a gamemode (Resources/System/GamemodeIcons).</summary>
+	public static string ModeIconPath(int mode) => mode switch
+	{
+		0 => "res://Resources/System/GamemodeIcons/standard.png",
+		1 => "res://Resources/System/GamemodeIcons/Taiko.png",
+		2 => "res://Resources/System/GamemodeIcons/Dash.png",
+		3 => "res://Resources/System/GamemodeIcons/Tapo.png",
+		_ => "res://Resources/System/GamemodeIcons/Unknown.png",
+	};
 }
 
 public static class RankStatusLegend

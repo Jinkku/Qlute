@@ -381,7 +381,7 @@ public partial class SettingsOperator : Node
             {
                 seek = beatmap.PreviewTime;
             }
-            Gameplaycfg.maxpp = beatmap.pp;
+            Gameplaycfg.maxpp = beatmap.PpFor(SessionConfig.GameMode);
 
             string audioPath = beatmap.Path + "" + beatmap.Audio;
             AudioPlayer.LoadMusic(audioPath, seek);
@@ -411,7 +411,7 @@ public partial class SettingsOperator : Node
     
     public static float TimeCap = 120;
 
-    /// <summary>Level 1..100 from the map's NoMod SS pp (Lv 1 &lt;= 5pp, Lv 100 &gt;= 1500pp).</summary>
+    /// <summary>Level 1..100 from the map's NoMod SS pp (Lv 1 &lt;= 5.5pp, Lv 100 &gt;= 1650pp), the same scale in every mode.</summary>
     public static float GetLevelRating(float pp) => Game.PerformanceCalculator.LevelFromPp(pp);
     /// <summary>
     /// Level of the selected map with the selected mods (still 1..100). Mod pp factors are exact;
@@ -419,26 +419,51 @@ public partial class SettingsOperator : Node
     /// </summary>
     public static int GetLevelWithMods() => Game.PerformanceCalculator.LevelFromPp(GetMaxPpWithMods());
 
-    private static (int song, string alias, double rate) _maxPpKey = (-1, null, 0);
+    private static (int song, int mode, string alias, double rate) _maxPpKey = (-1, -1, null, 0);
     private static double _maxPpValue;
+    private static (string path, int mode) _chartKey;
+    private static Game.HitObjectPerformance.Chart _chart;
     /// <summary>
-    /// Exact pp of an SS on the selected map with the selected mods and speed: the same number
-    /// the server computes (stars recomputed at the rate, pp mod factors). Cached per map/mods/speed.
+    /// Exact pp of an SS on the selected map in the selected mode, with the selected mods and speed
+    /// (stars recomputed at the rate, pp mod factors). Mania is the same number the server computes.
+    /// Cached per map/mode/mods/speed.
     /// </summary>
     public static double GetMaxPpWithMods()
     {
         if (SessionConfig.SongID < 0 || SessionConfig.SongID >= Beatmaps.Count) return 0;
         string alias = ModsOperator.AliasOf(ModsOperator.Mods);
         double rate = Game.PerformanceCalculator.GetRate(alias, AudioPlayer.Instance.PitchScale);
-        var key = (SessionConfig.SongID, alias, rate);
+        int mode = GetSelectedGameMode();
+        var key = (SessionConfig.SongID, mode, alias, rate);
         if (key == _maxPpKey) return _maxPpValue;
         var beatmap = Beatmaps[SessionConfig.SongID];
-        var notes = beatmap.RatedNotes;
-        _maxPpValue = notes.Count > 0
-            ? Game.PerformanceCalculator.MaxPerformance(Game.PerformanceCalculator.StarRating(notes, rate), notes.Count, alias)
-            : beatmap.pp * Game.PerformanceCalculator.PpMultiplier(alias);
+        if (mode is 1 or 3)
+        {
+            var chart = ChartFor(beatmap, mode);
+            _maxPpValue = chart != null
+                ? Game.HitObjectPerformance.MaxPerformance(chart, rate, alias)
+                : beatmap.PpFor(mode) * Game.PerformanceCalculator.PpMultiplier(alias);
+        }
+        else
+        {
+            var notes = beatmap.RatedNotes;
+            _maxPpValue = notes.Count > 0
+                ? Game.PerformanceCalculator.MaxPerformance(Game.PerformanceCalculator.StarRating(notes, rate), notes.Count, alias)
+                : beatmap.pp * Game.PerformanceCalculator.PpMultiplier(alias);
+        }
         _maxPpKey = key;
         return _maxPpValue;
+    }
+
+    /// <summary>The map as Taiko / Tap! plays it, for its pp at other speeds (the last one is kept).</summary>
+    private static Game.HitObjectPerformance.Chart ChartFor(BeatmapLegend beatmap, int mode)
+    {
+        if (string.IsNullOrEmpty(beatmap.Rawurl)) return null;
+        if (_chartKey == (beatmap.Rawurl, mode)) return _chart;
+        try { _chart = Game.HitObjectPerformance.FromLines(System.IO.File.ReadAllText(beatmap.Rawurl).Split('\n'), mode); }
+        catch (Exception e) { GD.PrintErr($"[Qlute] Couldn't rate {beatmap.Rawurl}: {e.Message}"); _chart = null; }
+        _chartKey = (beatmap.Rawurl, mode);
+        return _chart;
     }
     public static double Get_ppvalue(int max, int great, int meh, int bad, float multiplier = 1, int combo = 0, double TimeTotal = 0)
     {
@@ -466,6 +491,12 @@ public partial class SettingsOperator : Node
         return -1;
     }
     
+    private static float HitObjectPp(string[] lines, int mode)
+    {
+        try { return (float)Game.HitObjectPerformance.MaxPerformance(Game.HitObjectPerformance.FromLines(lines, mode), 1.0, ""); }
+        catch (Exception e) { GD.PrintErr($"[Qlute] Couldn't rate a map for mode {mode}: {e.Message}"); return 0; }
+    }
+
     public static float MaxPPCap = 4000f; // don't make this static and PLEASE FIX THIS AFTERWARDS
     public static string Parse_Beatmapfile(string filename, int SetID = 0)
     {
@@ -498,6 +529,7 @@ public partial class SettingsOperator : Node
         var ratedNotes = new List<(int time, int col)>();
         var ratedSeen = new HashSet<(int, int)>();
         bool ratedEnded = false; // the server (and gameplay) stop reading notes at the first blank line
+        bool sawMode = false;
 
         void AddNote(int noteTime, ReadOnlySpan<char> xField)
         {
@@ -572,7 +604,7 @@ public partial class SettingsOperator : Node
                     case "BeatmapID": legend.BeatmapID = int.TryParse(value, out var bid) ? bid : -1; break;
                     case "BeatmapSetID": legend.BeatmapSetID = int.TryParse(value, out var bset) ? bset : -1; break;
                     case "PreviewTime": legend.PreviewTime = Num.Float(value, 0) * 0.001f; break;
-                    case "Mode": legend.GameModeID = ConvertModeIDFromOsu(int.TryParse(value, out var bgid) ? bgid : -1); break;
+                    case "Mode": legend.GameModeID = ConvertModeIDFromOsu(int.TryParse(value, out var bgid) ? bgid : -1); sawMode = true; break;
                 }
             }
 
@@ -614,8 +646,12 @@ public partial class SettingsOperator : Node
         // NoMod pp of an SS (pp v3, same as the server's beatmaps.pp).
         legend.pp = (float)Game.PerformanceCalculator.MaxPerformance(
             Game.PerformanceCalculator.StarRating(ratedNotes, 1.0), ratedNotes.Count, "");
+        // Taiko and Tap! rate the map as they play it (their own objects and skills).
+        if (!sawMode) legend.GameModeID = 3; // no "Mode:" line = an osu! (Tap!) map
+        var lines = text.Split('\n');
+        legend.PpTaiko = legend.PlayableIn(1) ? HitObjectPp(lines, 1) : 0; // only modes the map converts to
+        legend.PpTap = legend.PlayableIn(3) ? HitObjectPp(lines, 3) : 0;
         if (details) legend.RatedNotes = ratedNotes;
-        legend.Levelrating = GetLevelRating(legend.pp);
         legend.Path = filename.Replace(filename.Split("/").Last(), "");
         legend.Rawurl = filename;
         legend.NoteCount = hitCount;

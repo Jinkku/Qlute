@@ -323,9 +323,10 @@ public partial class MarathonMode : ColorRect
 	{
 		var (min, max, _, _) = Ranges[DiffCount];
 		var rng = new Random(Seed);
+		int mode = SettingsOperator.GetSelectedGameMode();
 		Picked.Clear();
 		Picked.AddRange(Enumerable.Range(0, SettingsOperator.Beatmaps.Count)
-			.Where(i => SettingsOperator.Beatmaps[i] is { } b && (int)b.Levelrating >= min && (int)b.Levelrating <= max && b.Timetotal > 0)
+			.Where(i => SettingsOperator.Beatmaps[i] is { } b && b.PlayableIn(mode) && (int)b.Levelrating >= min && (int)b.Levelrating <= max && b.Timetotal > 0)
 			.OrderBy(_ => rng.Next())
 			.GroupBy(i => (SettingsOperator.Beatmaps[i].Artist ?? "").Trim().ToLowerInvariant()) // one song per artist
 			.Select(g => g.First())

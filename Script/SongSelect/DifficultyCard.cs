@@ -3,7 +3,7 @@ using System;
 
 /// <summary>
 /// One difficulty of the open set in song select's carousel (Panels/SongSelectButtons/DifficultyCard.tscn):
-/// tinted with its level colour, name + mapper, a level badge and a 10-step level meter.
+/// tinted with its level colour, the gamemode the map was made for (icon in the level-coloured tab), name + mapper, a level badge and a 10-step level meter.
 /// Layout and styleboxes are in the scene; the tint strengths are the exports below.
 /// </summary>
 public partial class DifficultyCard : CarouselCard
@@ -25,6 +25,7 @@ public partial class DifficultyCard : CarouselCard
 
 	private ColorRect _tab;
 	private Label _name, _mapper, _badgeText;
+	private TextureRect _modeIcon;
 	private PanelContainer _badge;
 	private StyleBox _badgeStyle;
 	private float _mapperAlpha = 0.7f;
@@ -36,6 +37,7 @@ public partial class DifficultyCard : CarouselCard
 	{
 		_tab = GetNode<ColorRect>("%Tab");
 		_name = GetNode<Label>("%DiffName");
+		_modeIcon = GetNode<TextureRect>("%ModeIcon");
 		_mapper = GetNode<Label>("%Mapper");
 		_badge = GetNode<PanelContainer>("%Badge");
 		_badgeText = GetNode<Label>("%BadgeText");
@@ -53,7 +55,9 @@ public partial class DifficultyCard : CarouselCard
 		var level = (int)Math.Clamp(b.Levelrating, 0, 99);
 		var c = SettingsOperator.ReturnLevelColour(level);
 		_tab.Color = c;
+		_modeIcon.SelfModulate = TextOn(c, TextLight, TextDark); // white outline icon: light or dark, whichever reads on the tab
 		_name.Text = (b.Version ?? "");
+		_modeIcon.Texture = GD.Load<Texture2D>(BeatmapLegend.ModeIconPath(b.GameModeID));
 		_mapper.Text = $"mapped by {b.Mapper}";
 		if (_badgeStyle is StyleBoxFlat badge)
 		{

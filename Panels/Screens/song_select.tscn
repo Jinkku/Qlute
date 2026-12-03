@@ -768,7 +768,6 @@ theme_override_constants/separation = 6
 size_flags_vertical = 8
 
 [node name="Mode" type="Button" parent="BottomBar/ControlPanel/Box" index="1" unique_id=1991199864]
-visible = false
 custom_minimum_size = Vector2(135, 62.5)
 layout_mode = 2
 size_flags_horizontal = 0

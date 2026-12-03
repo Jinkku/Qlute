@@ -82,12 +82,14 @@ public static class SongFilter
 		HashSet<string> inCollection = string.IsNullOrEmpty(s.Collection) ? null : Collections.KeysOf(s.Collection);
 		if (!string.IsNullOrEmpty(s.Collection) && inCollection == null) { s.Collection = null; Save(); } // it was deleted
 
+		int playMode = SettingsOperator.GetSelectedGameMode(); // maps that can't be played in it (Taiko / Mania maps in Tap!...) are hidden
 		var keep = new List<int>();
 		for (int i = 0; i < maps.Count; i++)
 		{
 			var b = maps[i];
 			if (b == null) continue;
 			if (extra != null && !extra(i)) continue;
+			if (!b.PlayableIn(playMode)) continue;
 			if (s.Status != -2 && b.RankStatus != s.Status) continue;
 			if (s.Mode != -2 && b.GameModeID != s.Mode) continue;
 			int level = (int)b.Levelrating;
