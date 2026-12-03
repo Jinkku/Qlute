@@ -8,7 +8,7 @@ public partial class SkinMode : OptionButton
 	{
 		foreach (var skin in Skin.List)
 		{
-			AddItem(skin.Name);
+			AddItem(System.Text.RegularExpressions.Regex.Replace(skin.Name, @"\s+", " ").Trim());
 		}
 		Selected = Skin.SkinIndex;
 	}

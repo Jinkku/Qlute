@@ -12,6 +12,35 @@ public partial class SettingsPanel : Control
 	public override void _Ready()
 	{
 		Scrolls = GetNode<ScrollContainer>("Panels/Scroll");
+		FitToPanel(GetNode("Panels/Scroll/Sections"));
+	}
+
+	/// <summary>
+	/// Keeps every row inside the panel: long choices (skin names, audio devices) are cut short with "…"
+	/// and long labels / switches wrap, instead of pushing the whole column past the panel's edge.
+	/// </summary>
+	private static void FitToPanel(Node node)
+	{
+		foreach (var child in node.GetChildren())
+		{
+			switch (child)
+			{
+				case OptionButton option:
+					option.FitToLongestItem = false;
+					option.ClipText = true;
+					option.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+					option.TooltipText = option.Text;
+					option.ItemSelected += i => option.TooltipText = option.GetItemText((int)i);
+					break;
+				case Button button when button.GetParent() is VBoxContainer:
+					button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+					break;
+				case Label label when label.GetParent() is VBoxContainer && label.AutowrapMode == TextServer.AutowrapMode.Off:
+					label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+					break;
+			}
+			FitToPanel(child);
+		}
 	}
 	private void _display()
 	{
