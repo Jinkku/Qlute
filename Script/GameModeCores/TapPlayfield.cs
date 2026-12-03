@@ -20,6 +20,8 @@ public partial class TapPlayfield : Control
 		Bodies = new Node2D { Name = "SliderBodies" };
 		AddChild(Bodies);
 
+		// Skin images are often drawn well below their size (@2x elements, small circle sizes): use mipmaps.
+		TextureFilter = TextureFilterEnum.LinearWithMipmaps;
 		Overlay = new Control { Name = "Overlay", MouseFilter = MouseFilterEnum.Ignore };
 		AddChild(Overlay);
 		Overlay.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);

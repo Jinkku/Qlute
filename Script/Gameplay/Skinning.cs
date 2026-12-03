@@ -53,6 +53,11 @@ public partial class Skinning : Node
     {
         foreach (string file in files)
         {
+            if (file.EndsWith(".osk", StringComparison.OrdinalIgnoreCase))
+            {
+                ImportOsuSkin(file);
+                continue;
+            }
             if (file.EndsWith(".qsk"))
             {
                 ZipFile.ExtractToDirectory(file, SettingsOperator.skinsdir);
@@ -72,6 +77,43 @@ public partial class Skinning : Node
                         GD.Print("No directory found in zip root 😬");
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Imports an osu! skin (.osk = zip of the skin folder's files) into its own folder under the skins directory.
+    /// </summary>
+    public static void ImportOsuSkin(string file)
+    {
+        try
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            string dest = SettingsOperator.skinsdir.PathJoin(name);
+            for (int n = 2; Directory.Exists(dest); n++) dest = SettingsOperator.skinsdir.PathJoin($"{name} ({n})");
+            Directory.CreateDirectory(dest);
+            string root = Path.GetFullPath(dest) + Path.DirectorySeparatorChar;
+            using (var archive = ZipFile.OpenRead(file))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue; // a folder
+                    string target = Path.GetFullPath(Path.Combine(dest, entry.FullName));
+                    if (!target.StartsWith(root, StringComparison.Ordinal)) continue; // no writing outside the skin folder
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    entry.ExtractToFile(target, true);
+                }
+            }
+            // Some .osk files wrap everything in one folder.
+            string skinDir = dest;
+            if (Directory.GetFiles(dest).Length == 0 && Directory.GetDirectories(dest) is { Length: 1 } only) skinDir = only[0];
+            int id = Skin.LoadSkin(skinDir);
+            Notify.Post($"Imported osu! skin {Skin.List[id].Name}");
+        }
+        catch (Exception e)
+        {
+            GD.PrintErr($"[skin] .osk import failed: {e}");
+            Notify.Post($"Couldn't import {Path.GetFileName(file)}: {e.Message}", Type: NotificationIcons.NotificationType.Warning);
         }
     }
 }
@@ -99,6 +141,30 @@ public class SkinningLegend
         new Color("8f00ff"),
     };
     public Texture2D Cursor { get; set; } = GD.Load<Texture2D>("res://SelectableSkins/Slia/System/cursor.png");
+    /// <summary>Set when this is an osu! skin: the osu! and osu!taiko modes draw with its elements.</summary>
+    public LegacySkin Legacy { get; set; }
+
+    /// <summary>
+    /// Path of a sound ("normal-hitnormal.wav", "combobreak.wav", ...): the skin's own file if it has one, else Qlute's default
+    /// (null when neither has it; <see cref="Sample.PlaySample"/> ignores null).
+    /// <paramref name="prefixes"/> are tried first (e.g. "taiko-" for osu!taiko skin sounds).
+    /// </summary>
+    public string SoundPath(string fileName, params string[] prefixes)
+    {
+        if (Legacy != null)
+        {
+            string bare = Path.GetFileNameWithoutExtension(fileName);
+            foreach (var prefix in prefixes)
+                if (Legacy.GetSample(prefix + bare) is { } prefixed) return prefixed;
+            if (Legacy.GetSample(bare) is { } own) return own;
+        }
+        string builtIn = "res://SelectableSkins/Slia/Sounds/" + fileName;
+        if (ResourceLoader.Exists(builtIn)) return builtIn;
+        // Slia has no file for every bank (e.g. soft-slidertick): use the normal bank's, else play nothing.
+        int dash = fileName.IndexOf('-');
+        string normal = dash > 0 ? "res://SelectableSkins/Slia/Sounds/normal-" + fileName[(dash + 1)..] : null;
+        return normal != null && ResourceLoader.Exists(normal) ? normal : null;
+    }
     /// <summary>Gameplay HUD placement, keyed by component name (see SkinLayout).</summary>
     public Dictionary<string, SkinLayoutEntry> Layout { get; set; } = new();
 }
@@ -134,6 +200,11 @@ public class Skin
 
         return null;
     }
+    private static Texture2D LoadIfFound(string dir, string name)
+    {
+        string file = FindFile(dir, name);
+        return file == null ? null : SettingsOperator.LoadImage(file);
+    }
     public static SkinningLegend Element = new SkinningLegend();
     public static List<SkinningLegend> List = new List<SkinningLegend>();
     public static SkinningLegend  PreElement = new SkinningLegend();
@@ -142,6 +213,13 @@ public class Skin
     public static SkinningLegend ReloadSkin(string path)
     {
         SkinningLegend PreElement = new SkinningLegend();
+        if (LegacySkin.IsLegacySkin(path))
+        {
+            // An osu! skin: the osu!/taiko modes draw with its elements; mania keeps Slia's look.
+            // (A settings.json next to it, e.g. from the skin editor, still sets the name and HUD layout below.)
+            PreElement.Legacy = new LegacySkin(path);
+            PreElement.Name = $"{PreElement.Legacy.Name} (osu! skin)";
+        }
         using var saveFile = Godot.FileAccess.Open(path.PathJoin("settings.json"), Godot.FileAccess.ModeFlags.Read) ?? null;
         if (saveFile != null)
         {
@@ -177,16 +255,16 @@ public class Skin
             }
         }
         PreElement.SkinPath = path;
-        PreElement.NoteBack = SettingsOperator.LoadImage(FindFile(path, "Backgroundnote.png")) ?? new SkinningLegend().NoteBack;
-        PreElement.NoteFore = SettingsOperator.LoadImage(FindFile(path, "Foregroundnote.png")) ?? new SkinningLegend().NoteFore;
-        PreElement.Perfect = SettingsOperator.LoadImage(FindFile(path, "MAX.png")) ?? new SkinningLegend().Perfect;
-        PreElement.FullCombo = SettingsOperator.LoadImage(FindFile(path, "FC.png")) ?? new SkinningLegend().FullCombo;
-        PreElement.Good = SettingsOperator.LoadImage(FindFile(path, "Good.png")) ?? new SkinningLegend().Good;
-        PreElement.Bad = SettingsOperator.LoadImage(FindFile(path, "Bad.png")) ?? new SkinningLegend().Bad;
-        PreElement.JudgePerfect = SettingsOperator.LoadImage(FindFile(path, "JudgePerfect.png")) ?? new SkinningLegend().JudgePerfect;
-        PreElement.JudgeGreat = SettingsOperator.LoadImage(FindFile(path, "JudgeGreat.png")) ?? new SkinningLegend().JudgeGreat;
-        PreElement.JudgeMeh = SettingsOperator.LoadImage(FindFile(path, "JudgeMeh.png")) ?? new SkinningLegend().JudgeMeh;
-        PreElement.JudgeMiss = SettingsOperator.LoadImage(FindFile(path, "JudgeMiss.png")) ?? new SkinningLegend().JudgeMiss;
+        PreElement.NoteBack = LoadIfFound(path, "Backgroundnote.png") ?? new SkinningLegend().NoteBack;
+        PreElement.NoteFore = LoadIfFound(path, "Foregroundnote.png") ?? new SkinningLegend().NoteFore;
+        PreElement.Perfect = LoadIfFound(path, "MAX.png") ?? new SkinningLegend().Perfect;
+        PreElement.FullCombo = LoadIfFound(path, "FC.png") ?? new SkinningLegend().FullCombo;
+        PreElement.Good = LoadIfFound(path, "Good.png") ?? new SkinningLegend().Good;
+        PreElement.Bad = LoadIfFound(path, "Bad.png") ?? new SkinningLegend().Bad;
+        PreElement.JudgePerfect = LoadIfFound(path, "JudgePerfect.png") ?? new SkinningLegend().JudgePerfect;
+        PreElement.JudgeGreat = LoadIfFound(path, "JudgeGreat.png") ?? new SkinningLegend().JudgeGreat;
+        PreElement.JudgeMeh = LoadIfFound(path, "JudgeMeh.png") ?? new SkinningLegend().JudgeMeh;
+        PreElement.JudgeMiss = LoadIfFound(path, "JudgeMiss.png") ?? new SkinningLegend().JudgeMiss;
         PreElement.ID = List.Count;
         return PreElement;
     }
