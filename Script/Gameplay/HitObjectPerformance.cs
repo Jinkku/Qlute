@@ -53,13 +53,13 @@ public static class HitObjectPerformance
 		public List<(double time, bool rim)> Taiko;
 	}
 
-	public static Chart FromTap(List<Qlute.Rules.TapObject> objects, OsuRuleset.Difficulty d)
+	public static Chart FromTap(List<TapObject> objects, OsuRuleset.Difficulty d)
 	{
 		var pts = new List<TapPoint>(objects.Count);
 		foreach (var o in objects)
 		{
-			var p = new TapPoint { Time = o.StartTime, EndTime = o.EndTime, Start = o.StackedPosition, End = o.StackedPosition, Spinner = o.Type == Qlute.Rules.TapObjectType.Spinner };
-			if (o.Type == Qlute.Rules.TapObjectType.Slider && o.Path != null)
+			var p = new TapPoint { Time = o.StartTime, EndTime = o.EndTime, Start = o.StackedPosition, End = o.StackedPosition, Spinner = o.Type == TapObjectType.Spinner };
+			if (o.Type == TapObjectType.Slider && o.Path != null)
 			{
 				p.End = o.StackedEndPosition;
 				p.Travel = o.Path.Distance * o.SpanCount;

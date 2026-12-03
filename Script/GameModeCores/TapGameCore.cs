@@ -1,98 +1,18 @@
 using Godot;
+using Qlute.Rules;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
-public enum TapObjectType
-{
-	Circle,
-	Slider,
-	Spinner
-}
-
 /// <summary>
-/// A single hit object for the Tap! gamemode. All positions are in osu! playfield units (512x384).
-/// </summary>
-public class TapObject
-{
-	public TapObjectType Type;
-	public int Time;
-	public int EndTime;
-	public Vector2 Pos;
-	public Vector2 EndPos;
-	public int ComboNumber;
-	public int ComboColour;
-	public double ppv2xp;
-
-	// Slider path
-	public List<Vector2> Path;
-	public List<float> PathLen;
-	public int Slides = 1;
-	public Vector2[] ScreenPath;
-	public float ScreenPathScale = -1f;
-	// Slider body visual: rendered into a CanvasGroup so it fades as one flat image
-	public CanvasGroup BodyGroup;
-	public Line2D BodyBorder;
-	public Line2D BodyFill;
-	public int BodyShownCount = -1;
-
-	// Runtime state
-	public bool HeadDone;
-	public int HeadResult = -1;
-	public float HeadOffset;
-	public bool Judged;
-	public int Result = -1;
-	public float JudgedAt;
-	public float ShakeAt = float.MinValue;
-	public bool Tracking;
-	public float TrackedMs;
-	public float SpinTotal;
-	public float SpinLastAngle = float.NaN;
-	public float SpinRequired = 1f;
-
-	/// <summary>Position in TapGameCore.Objects (judgements are sent to LAN spectators by index).</summary>
-	public int Index;
-
-	public float Duration => Math.Max(1, EndTime - Time);
-	public float TotalLength => PathLen == null || PathLen.Count == 0 ? 0f : PathLen[^1];
-
-	public Vector2 PathAt(float dist)
-	{
-		if (Path == null || Path.Count == 0) return Pos;
-		if (dist <= 0) return Path[0];
-		if (dist >= TotalLength) return Path[^1];
-		int lo = 0, hi = PathLen.Count - 1;
-		while (lo < hi)
-		{
-			int mid = (lo + hi) / 2;
-			if (PathLen[mid] < dist) lo = mid + 1; else hi = mid;
-		}
-		if (lo == 0) return Path[0];
-		float seg = PathLen[lo] - PathLen[lo - 1];
-		float t = seg <= 0 ? 0 : (dist - PathLen[lo - 1]) / seg;
-		return Path[lo - 1].Lerp(Path[lo], t);
-	}
-
-	/// <summary>Ball position on a slider at song time 'now' (ms).</summary>
-	public Vector2 SliderBallAt(float now)
-	{
-		float e = Mathf.Clamp(now - Time, 0, Duration);
-		float slideDur = Duration / Slides;
-		int span = Math.Min(Slides - 1, (int)(e / slideDur));
-		float p = (e - span * slideDur) / slideDur;
-		if (span % 2 == 1) p = 1f - p;
-		return PathAt(p * TotalLength);
-	}
-}
-
-/// <summary>
-/// Tap! - an aim-and-click gamemode inspired by osu!standard. Circles, sliders and spinners
+/// Tap! - Qlute's osu! mode. Hit objects, hit windows, slider ticks/repeats/tails, spinners, stacking and
+/// hit order follow osu! (lazer) with classic slider judging (one judgement per slider from how much of it was hit);
+/// see <see cref="OsuRuleset"/>. Draws with the selected osu! skin's elements when it is one.
 /// </summary>
 public partial class TapGameCore : Control
 {
-	public static readonly Vector2 FieldSize = new Vector2(512, 384);
-	private static readonly Vector2 SpinnerCenter = new Vector2(256, 192);
+	public static readonly Vector2 FieldSize = OsuRuleset.PlayfieldSize;
+	private static readonly Vector2 SpinnerCenter = OsuRuleset.SpinnerCentre;
 
 	private string oldtitle = "";
 	private SettingsOperator SettingsOperator { get; set; }
@@ -103,13 +23,16 @@ public partial class TapGameCore : Control
 	public static int seed = 0;
 
 	public List<TapObject> Objects = new List<TapObject>();
-	private List<Color> ComboColours = new List<Color>();
+	private readonly List<Color> ComboColours = new List<Color>();
+	/// <summary>Beatmap colours are picked by ComboIndexWithOffsets, skin colours by ComboIndex (as osu! does).</summary>
+	private bool BeatmapColours;
+	private LegacyBeatmap Map;
+	private OsuRuleset.Difficulty Diff;
+	private static LegacySkin LSkin => Skin.Element?.Legacy;
 
-	// Difficulty
-	private float CS = 4, AR = 9, OD = 8, SliderMultiplier = 1.4f;
-	public float Radius { get; private set; } = 36f;
-	private float Preempt = 600, FadeIn = 400;
-	private float W300 = 32, W100 = 76, W50 = 120;
+	public float Radius => Diff?.Radius ?? 36f;
+	private double Preempt => Diff?.Preempt ?? 600;
+	private double FadeIn => Diff?.FadeIn ?? 400;
 
 	// Runtime
 	private TapPlayfield Field { get; set; }
@@ -124,16 +47,24 @@ public partial class TapGameCore : Control
 	private bool Finished { get; set; }
 	private bool erroredout = false;
 	private bool Auto { get; set; }
+	/// <summary>Watching a replay: inputs come from the recording (<see cref="PlayInputs"/>), not the mouse / keys.</summary>
+	private bool Watching { get; set; }
+	/// <summary>A live play: inputs and judge ticks go into the replay.</summary>
+	private bool Recording => !SettingsOperator.SpectatorMode && !Auto;
+	private float _lastTickTime = float.MinValue;
+	private Vector2 _lastTickPos = new(float.NaN, float.NaN);
+	/// <summary>How often the cursor is sampled for drawing replays while it moves (ms).</summary>
+	private const float CursorSampleMs = 16f;
 	private int BadCombo { get; set; }
 	private int FirstActive { get; set; }
-	private int LastEndTime { get; set; }
+	private double LastEndTime { get; set; }
 	private float speedold = 1f;
 	// pp v3 / competitive score state (see Game.PerformanceCalculator).
 	private long comboPortion;
+	/// <summary>Combo counted in objects only (no slider ticks), so the score's combo part can't pass its maximum.</summary>
+	private int scoreCombo;
 	private double scoreMult = 1.0;
 	private double maxPpMods;
-	private void AddComboWeight(int judgementWeight) =>
-		comboPortion += Game.PerformanceCalculator.ComboWeight(judgementWeight, SettingsOperator.Gameplaycfg.Combo);
 	private double CurrentPerformance(bool final) => final
 		? Game.PerformanceCalculator.Performance(maxPpMods, SettingsOperator.Gameplaycfg.NoteCount,
 			SettingsOperator.Gameplaycfg.Max, SettingsOperator.Gameplaycfg.Great, SettingsOperator.Gameplaycfg.Meh, SettingsOperator.Gameplaycfg.Bad)
@@ -156,40 +87,45 @@ public partial class TapGameCore : Control
 	private Tween BreakBGTween { get; set; }
 	private static readonly Game.ScoreCalculator ScoreCalc = new Game.ScoreCalculator();
 
-	// Input: [0],[1] = keyboard keys, [2],[3] = left/right mouse buttons
+	// Input: [0],[1] = keyboard keys, [2],[3] = left/right mouse buttons. Key 1 / left mouse = osu! LeftButton, key 2 / right mouse = RightButton.
 	private readonly bool[] Pressed = new bool[4];
 	private readonly string[] KeyCodes = new string[2];
-	private bool Held => Auto ? AutoHeld : Pressed.Any(p => p);
+	private bool ActionDown(int action) => Auto ? action == 0 && AutoHeld : Pressed[action] || Pressed[action + 2];
+	private bool Held => ActionDown(0) || ActionDown(1);
+	/// <summary>Which actions were down last frame (slider tracking's "other key released" check).</summary>
+	private readonly bool[] PrevActions = new bool[2];
 	private Vector2 CursorPos { get; set; } // osu units
 	private bool AutoHeld { get; set; }
+	private float AutoSpinAngle;
 
 	// Visual state
 	private Vector2 FieldOffset;
 	private float FieldScale = 1f;
-	private readonly List<(Vector2 pos, Texture2D tex, float time)> Popups = new();
+	private readonly List<(Vector2 pos, OsuResult result, float time)> Popups = new();
 	private RunningUnstableRate HitOffsets;
+	private readonly List<(Vector2 pos, float time)> CursorTrail = new();
+	private float CursorPressedAt = float.MinValue;
 
-	private string _hitSoundPath;
-	private string HitSoundPath => _hitSoundPath ??= "res://SelectableSkins/Slia/Sounds/" + (
-		SettingsOperator.Gameplaycfg.SampleSet == SampleSet.Type[0] ? SampleSet.Normal.First() :
-		SettingsOperator.Gameplaycfg.SampleSet == SampleSet.Type[1] ? SampleSet.Soft.First() :
-		SettingsOperator.Gameplaycfg.SampleSet == SampleSet.Type[2] ? SampleSet.Drum.First() : SampleSet.Normal.First());
+	private string Bank => SettingsOperator.Gameplaycfg.SampleSet == SampleSet.Type[1] ? "soft"
+		: SettingsOperator.Gameplaycfg.SampleSet == SampleSet.Type[2] ? "drum" : "normal";
 
-	// ───────────────────────────── Beatmap parsing ─────────────────────────────
-
-	private struct TimingPoint
+	/// <summary>osu! plays hitnormal plus each addition (whistle / finish / clap) of the object's hit sound.</summary>
+	private void PlayHitSound(LegacyHitSound sound)
 	{
-		public int Time;
-		public float BeatLength;
-		public bool Uninherited;
+		var skin = Skin.Element;
+		Sample.PlaySample(skin.SoundPath($"{Bank}-hitnormal.wav"));
+		if ((sound & LegacyHitSound.Whistle) != 0) Sample.PlaySample(skin.SoundPath($"{Bank}-hitwhistle.wav"));
+		if ((sound & LegacyHitSound.Finish) != 0) Sample.PlaySample(skin.SoundPath($"{Bank}-hitfinish.wav"));
+		if ((sound & LegacyHitSound.Clap) != 0) Sample.PlaySample(skin.SoundPath($"{Bank}-hitclap.wav"));
 	}
 
-	private static float ParseF(string s, float def = 0f) =>
-		float.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : def;
+	private Color ColourOf(TapObject o)
+	{
+		int i = BeatmapColours ? o.ComboIndexWithOffsets : o.ComboIndex;
+		return ComboColours[((i % ComboColours.Count) + ComboColours.Count) % ComboColours.Count];
+	}
 
-	private static int ParseI(string s, int def = 0) =>
-		int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v
-		: (float.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? (int)f : def);
+	// ───────────────────────────── Beatmap ─────────────────────────────
 
 	public void ReloadBeatmap(string filepath)
 	{
@@ -199,286 +135,30 @@ public partial class TapGameCore : Control
 		BeatmapLegend beatmap = SettingsOperator.Beatmaps[SettingsOperator.SessionConfig.SongID];
 		dance = beatmap.Dance;
 
-		var timing = new List<TimingPoint>();
-		var hitLines = new List<string>();
-		float arValue = -1;
-		string section = "";
-		foreach (var raw in lines)
-		{
-			var line = raw.Trim();
-			if (string.IsNullOrWhiteSpace(line) || line.StartsWith("//")) continue;
-			if (line.StartsWith("[")) { section = line; continue; }
-			switch (section)
-			{
-				case "[Difficulty]":
-				{
-					var kv = line.Split(':', 2);
-					if (kv.Length < 2) break;
-					switch (kv[0].Trim())
-					{
-						case "CircleSize": CS = ParseF(kv[1], 4); break;
-						case "OverallDifficulty": OD = ParseF(kv[1], 5); break;
-						case "ApproachRate": arValue = ParseF(kv[1], -1); break;
-						case "SliderMultiplier": SliderMultiplier = ParseF(kv[1], 1.4f); break;
-					}
-					break;
-				}
-				case "[Colours]":
-				{
-					var kv = line.Split(':', 2);
-					if (kv.Length < 2 || !kv[0].Trim().StartsWith("Combo")) break;
-					var rgb = kv[1].Split(',');
-					if (rgb.Length >= 3)
-						ComboColours.Add(new Color(ParseI(rgb[0]) / 255f, ParseI(rgb[1]) / 255f, ParseI(rgb[2]) / 255f));
-					break;
-				}
-				case "[TimingPoints]":
-				{
-					var p = line.Split(',');
-					if (p.Length < 2) break;
-					timing.Add(new TimingPoint
-					{
-						Time = (int)ParseF(p[0]),
-						BeatLength = ParseF(p[1], 500),
-						Uninherited = p.Length < 7 || p[6].Trim() != "0"
-					});
-					break;
-				}
-				case "[HitObjects]":
-					hitLines.Add(line);
-					break;
-			}
-		}
+		Map = LegacyBeatmap.Parse(lines);
+		Diff = OsuRuleset.BuildDifficulty(Map);
+		Objects = OsuRuleset.Build(Map, Diff);
+		UnstableRate.SetWindows(((float)-Diff.Great, (float)Diff.Great), ((float)-Diff.Ok, (float)Diff.Ok), ((float)-Diff.Meh, (float)Diff.Meh));
 
-		AR = arValue < 0 ? OD : arValue;
-		if (ComboColours.Count == 0)
-		{
-			ComboColours.AddRange(new[]
-			{
-				new Color("#ff6aa8"), new Color("#6ad1ff"), new Color("#ffd36a"), new Color("#9cff6a")
-			});
-		}
-		timing.Sort((a, b) => a.Time.CompareTo(b.Time));
-
-		Radius = 54.4f - 4.48f * CS;
-		Preempt = AR < 5 ? 1200f + 600f * (5f - AR) / 5f : 1200f - 750f * (AR - 5f) / 5f;
-		FadeIn = Math.Min(400f, Preempt * 0.66f);
-		W300 = 80f - 6f * OD;
-		W100 = 140f - 8f * OD;
-		W50 = 200f - 10f * OD;
-		UnstableRate.SetWindows((-W300, W300), (-W100, W100), (-W50, W50));
-		float rps = OD < 5 ? 1.5f + (2.5f - 1.5f) * OD / 5f : 2.5f + (3.75f - 2.5f) * (OD - 5f) / 5f;
-
-		int comboNumber = 0;
-		int comboColour = -1;
-		bool forceNewCombo = true;
-		int index = 0;
-		double multiplier = ModsOperator.ProcessMultiplierByModList(ModsOperator.Mods);
-
-		foreach (var line in hitLines)
-		{
-			var p = line.Split(',');
-			if (p.Length < 4) { continue; }
-			int type = ParseI(p[3]);
-			var obj = new TapObject
-			{
-				Pos = new Vector2(ParseF(p[0]), ParseF(p[1])),
-				Time = ParseI(p[2]),
-			};
-			obj.EndTime = obj.Time;
-			obj.EndPos = obj.Pos;
-
-			if ((type & 8) != 0)
-			{
-				obj.Type = TapObjectType.Spinner;
-				obj.Pos = SpinnerCenter;
-				obj.EndPos = SpinnerCenter;
-				obj.EndTime = p.Length > 5 ? Math.Max(obj.Time + 1, ParseI(p[5], obj.Time + 1)) : obj.Time + 1;
-				obj.SpinRequired = Math.Max(1f, (obj.EndTime - obj.Time) / 1000f * rps);
-			}
-			else if ((type & 2) != 0 && p.Length >= 8)
-			{
-				obj.Type = TapObjectType.Slider;
-				var curve = p[5].Split('|');
-				char curveType = curve[0].Length > 0 ? curve[0][0] : 'L';
-				var pts = new List<Vector2> { obj.Pos };
-				for (int i = 1; i < curve.Length; i++)
-				{
-					var xy = curve[i].Split(':');
-					if (xy.Length >= 2) pts.Add(new Vector2(ParseF(xy[0]), ParseF(xy[1])));
-				}
-				obj.Slides = Math.Max(1, ParseI(p[6], 1));
-				float pixelLength = ParseF(p[7], 0);
-				BuildSliderPath(obj, curveType, pts, pixelLength);
-
-				// Duration from timing points
-				float beat = 500f, sv = 1f;
-				foreach (var tp in timing)
-				{
-					if (tp.Time > obj.Time) break;
-					if (tp.Uninherited) { beat = tp.BeatLength; sv = 1f; }
-					else if (tp.BeatLength < 0) sv = Mathf.Clamp(-100f / tp.BeatLength, 0.1f, 10f);
-				}
-				if (timing.Count > 0 && timing[0].Time > obj.Time && timing[0].Uninherited) beat = timing[0].BeatLength;
-				float slideDur = obj.TotalLength / (SliderMultiplier * 100f * sv) * beat;
-				obj.EndTime = obj.Time + Math.Max(1, (int)(slideDur * obj.Slides));
-				obj.EndPos = obj.Slides % 2 == 1 ? obj.PathAt(obj.TotalLength) : obj.Pos;
-			}
-			else
-			{
-				obj.Type = TapObjectType.Circle;
-			}
-
-			bool newCombo = (type & 4) != 0 || forceNewCombo || obj.Type == TapObjectType.Spinner;
-			if (newCombo)
-			{
-				int skip = (type >> 4) & 7;
-				comboColour = (comboColour + 1 + skip) % ComboColours.Count;
-				comboNumber = 1;
-			}
-			else comboNumber++;
-			forceNewCombo = obj.Type == TapObjectType.Spinner;
-			obj.ComboNumber = comboNumber;
-			obj.ComboColour = Math.Max(0, comboColour);
-
-			Objects.Add(obj);
-			index++;
-		}
+		BeatmapColours = Map.ComboColours.Count > 0;
+		if (BeatmapColours) ComboColours.AddRange(Map.ComboColours);
+		else if (LSkin != null && LSkin.ComboColours.Count > 0) ComboColours.AddRange(LSkin.ComboColours);
+		else if (LSkin != null)
+			ComboColours.AddRange(new[] { Color.Color8(255, 192, 0), Color.Color8(0, 202, 0), Color.Color8(18, 124, 255), Color.Color8(242, 24, 57) });
+		else
+			ComboColours.AddRange(new[] { new Color("#ff7eac"), new Color("#62c8ff"), new Color("#ffc95e"), new Color("#b48cff") });
 
 		LastEndTime = Objects.Count > 0 ? Objects.Max(o => o.EndTime) : 0;
 		SettingsOperator.Gameplaycfg.NoteCount = Objects.Count;
 		comboPortion = 0;
+		scoreCombo = 0;
 		scoreMult = ModsOperator.ScoreMultiplierExact(ModsOperator.Mods);
-		// No mode-specific star rating yet: the map's NoMod max pp with the pp mod factors.
-		maxPpMods = SettingsOperator.Gameplaycfg.maxpp * Game.PerformanceCalculator.PpMultiplier(ModsOperator.AliasOf(ModsOperator.Mods));
-		GD.Print($"[Tap!] Loaded {Objects.Count} objects (CS {CS}, AR {AR}, OD {OD})");
-	}
-
-	private static void BuildSliderPath(TapObject obj, char curveType, List<Vector2> pts, float pixelLength)
-	{
-		var raw = new List<Vector2>();
-		if (pts.Count < 2)
-		{
-			raw.Add(obj.Pos);
-			raw.Add(obj.Pos + new Vector2(1, 0));
-		}
-		else if (curveType == 'L')
-		{
-			raw.AddRange(pts);
-		}
-		else if (curveType == 'P' && pts.Count == 3 && TryArc(pts[0], pts[1], pts[2], raw))
-		{
-		}
-		else if (curveType == 'C')
-		{
-			for (int i = 0; i < pts.Count - 1; i++)
-			{
-				var v0 = i > 0 ? pts[i - 1] : pts[i];
-				var v1 = pts[i];
-				var v2 = pts[i + 1];
-				var v3 = i < pts.Count - 2 ? pts[i + 2] : v2 + (v2 - v1);
-				int n = Math.Max(2, (int)(v1.DistanceTo(v2) / 4f));
-				for (int s = 0; s < n; s++)
-					raw.Add(CatmullRom(v0, v1, v2, v3, (float)s / n));
-			}
-			raw.Add(pts[^1]);
-		}
-		else
-		{
-			// Bezier; a repeated point marks a red anchor (segment boundary)
-			var segment = new List<Vector2> { pts[0] };
-			for (int i = 1; i < pts.Count; i++)
-			{
-				if (pts[i] == pts[i - 1] && segment.Count > 1)
-				{
-					AddBezier(segment, raw);
-					segment = new List<Vector2>();
-				}
-				segment.Add(pts[i]);
-			}
-			AddBezier(segment, raw);
-		}
-
-		// Cumulative lengths, truncated / extended to the expected pixel length
-		var path = new List<Vector2> { raw[0] };
-		var len = new List<float> { 0f };
-		for (int i = 1; i < raw.Count; i++)
-		{
-			float d = raw[i].DistanceTo(path[^1]);
-			if (d < 0.01f) continue;
-			if (pixelLength > 0 && len[^1] + d >= pixelLength)
-			{
-				path.Add(path[^1] + (raw[i] - path[^1]).Normalized() * (pixelLength - len[^1]));
-				len.Add(pixelLength);
-				break;
-			}
-			path.Add(raw[i]);
-			len.Add(len[^1] + d);
-		}
-		if (path.Count < 2)
-		{
-			path.Add(path[0] + new Vector2(1, 0));
-			len.Add(1f);
-		}
-		if (pixelLength > 0 && len[^1] < pixelLength - 0.5f)
-		{
-			var dir = (path[^1] - path[^2]).Normalized();
-			path.Add(path[^1] + dir * (pixelLength - len[^1]));
-			len.Add(pixelLength);
-		}
-		obj.Path = path;
-		obj.PathLen = len;
-	}
-
-	private static void AddBezier(List<Vector2> ctrl, List<Vector2> output)
-	{
-		if (ctrl.Count == 0) return;
-		if (ctrl.Count == 1) { output.Add(ctrl[0]); return; }
-		float approx = 0;
-		for (int i = 1; i < ctrl.Count; i++) approx += ctrl[i].DistanceTo(ctrl[i - 1]);
-		int n = Mathf.Clamp((int)(approx / 3f), 2, 600);
-		var tmp = new Vector2[ctrl.Count];
-		for (int s = 0; s <= n; s++)
-		{
-			float t = (float)s / n;
-			ctrl.CopyTo(tmp);
-			for (int k = ctrl.Count - 1; k > 0; k--)
-				for (int j = 0; j < k; j++)
-					tmp[j] = tmp[j].Lerp(tmp[j + 1], t);
-			output.Add(tmp[0]);
-		}
-	}
-
-	private static Vector2 CatmullRom(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t)
-	{
-		float t2 = t * t, t3 = t2 * t;
-		return 0.5f * (2f * p1 + (-p0 + p2) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 + (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
-	}
-
-	private static bool TryArc(Vector2 a, Vector2 b, Vector2 c, List<Vector2> output)
-	{
-		float d = 2f * (a.X * (b.Y - c.Y) + b.X * (c.Y - a.Y) + c.X * (a.Y - b.Y));
-		if (Math.Abs(d) < 0.001f) return false;
-		float aSq = a.LengthSquared(), bSq = b.LengthSquared(), cSq = c.LengthSquared();
-		var center = new Vector2(
-			(aSq * (b.Y - c.Y) + bSq * (c.Y - a.Y) + cSq * (a.Y - b.Y)) / d,
-			(aSq * (c.X - b.X) + bSq * (a.X - c.X) + cSq * (b.X - a.X)) / d);
-		float r = a.DistanceTo(center);
-		float t0 = Mathf.Atan2(a.Y - center.Y, a.X - center.X);
-		float t2 = Mathf.Atan2(c.Y - center.Y, c.X - center.X);
-		bool ccw = (b - a).Cross(c - a) > 0;
-		if (ccw) while (t2 < t0) t2 += Mathf.Tau;
-		else while (t2 > t0) t2 -= Mathf.Tau;
-		int n = Mathf.Clamp((int)(Math.Abs(t2 - t0) * r / 3f), 2, 1000);
-		for (int i = 0; i <= n; i++)
-		{
-			float t = Mathf.Lerp(t0, t2, (float)i / n);
-			output.Add(center + new Vector2(Mathf.Cos(t), Mathf.Sin(t)) * r);
-		}
-		// Let the length truncation run past c if pixelLength is longer
-		float tEnd = t2 + (ccw ? 1 : -1) * Mathf.Pi * 0.5f;
-		output.Add(center + new Vector2(Mathf.Cos(tEnd), Mathf.Sin(tEnd)) * r);
-		return true;
+		// Tap!'s own pp: this chart's stars at the play's speed, with the pp mod factors.
+		string alias = ModsOperator.AliasOf(ModsOperator.Mods);
+		maxPpMods = Game.HitObjectPerformance.MaxPerformance(Game.HitObjectPerformance.FromTap(Objects, Diff),
+			Game.PerformanceCalculator.GetRate(alias, AudioPlayer.Instance.PitchScale), alias);
+		SettingsOperator.Gameplaycfg.maxpp = maxPpMods;
+		GD.Print($"[Tap!] Loaded {Objects.Count} objects (CS {Map.CircleSize}, AR {Map.ApproachRate}, OD {Map.OverallDifficulty}, v{Map.FormatVersion})");
 	}
 
 	// ───────────────────────────── Lifecycle ─────────────────────────────
@@ -528,8 +208,7 @@ public partial class TapGameCore : Control
 
 		HitOffsets.Reset();
 		if (SettingsOperator.SessionConfig.BeatmapURL != null) ReloadBeatmap(SettingsOperator.SessionConfig.BeatmapURL.ToString());
-		if (Objects.Count > 0) CursorPos = Objects[0].Pos;
-		for (int i = 0; i < Objects.Count; i++) Objects[i].Index = i;
+		if (Objects.Count > 0) CursorPos = Objects[0].StackedPosition;
 
 		Auto = ModsOperator.Mods["auto"];
 		if (Auto)
@@ -538,13 +217,13 @@ public partial class TapGameCore : Control
 			SettingsOperator.SpectatorMode = true; // Auto never saves a replay or submits a score
 			AddChild(SpectatorPanel);
 		}
-		else
+		else if (SettingsOperator.SpectatorMode)
 		{
-			if (SettingsOperator.SpectatorMode)
-				Notify.Post("Replays aren't supported in Tap! yet, playing live instead.");
-			Replay.ResetReplay();
+			Watching = true;
+			AddChild(SpectatorPanel);
 		}
-		Cursor.CursorVisible = true;
+		else Replay.ResetReplay();
+		Cursor.CursorVisible = !HasSkinCursor || Watching;
 		audioOffset = !SettingsOperator.SpectatorMode ? SettingsOperator.AudioOffset * 0.001f : 0f;
 		if (LanNetwork.InMatch) LanNetwork.Instance.SpecSendChart(BuildSpecChart());
 	}
@@ -559,17 +238,17 @@ public partial class TapGameCore : Control
 		{
 			var o = Objects[i];
 			starts[i] = pts.Count / 2;
-			if (o.Type == TapObjectType.Slider && o.TotalLength > 0)
+			if (o.Type == TapObjectType.Slider && o.Path.Distance > 0)
 			{
 				for (int k = 0; k <= SliderSamples; k++)
 				{
-					var p = o.PathAt(o.TotalLength * k / SliderSamples);
+					var p = o.StackedPosition + o.Path.PositionAt((double)k / SliderSamples);
 					pts.Add(p.X); pts.Add(p.Y);
 				}
 			}
 			else
 			{
-				var p = o.Type == TapObjectType.Spinner ? SpinnerCenter : o.Pos;
+				var p = o.Type == TapObjectType.Spinner ? SpinnerCenter : o.StackedPosition;
 				pts.Add(p.X); pts.Add(p.Y);
 			}
 		}
@@ -577,11 +256,11 @@ public partial class TapGameCore : Control
 		{
 			Mode = 3,
 			Height = 384,
-			Preempt = Preempt,
+			Preempt = (float)Preempt,
 			Radius = Radius,
-			Times = Objects.Select(o => o.Time).ToArray(),
-			Ends = Objects.Select(o => o.Type == TapObjectType.Circle ? o.Time : o.EndTime).ToArray(),
-			Lanes = Objects.Select(o => (byte)((int)o.Type | (Math.Clamp(o.Slides, 1, 63) << 2))).ToArray(), // type + repeats
+			Times = Objects.Select(o => (int)o.StartTime).ToArray(),
+			Ends = Objects.Select(o => o.Type == TapObjectType.Circle ? (int)o.StartTime : (int)o.EndTime).ToArray(),
+			Lanes = Objects.Select(o => (byte)((int)o.Type | (Math.Clamp(o.SpanCount, 1, 63) << 2))).ToArray(), // type + repeats
 			PtStart = starts,
 			Pts = pts.ToArray(),
 		};
@@ -590,7 +269,9 @@ public partial class TapGameCore : Control
 	public override void _Notification(int what)
 	{
 		// Keys released while the pause menu was open never reach _Input
-		if (what == NotificationUnpaused) Array.Fill(Pressed, false);
+		if (what != NotificationUnpaused || Watching) return;
+		if (Recording && Pressed.Any(p => p)) Replay.AddInput(gametime, Replay.ReleaseAll);
+		Array.Fill(Pressed, false);
 	}
 
 	public override void _ExitTree()
@@ -626,7 +307,7 @@ public partial class TapGameCore : Control
 
 	public override void _Input(InputEvent @event)
 	{
-		if (Auto || Dead || Finished) return;
+		if (Auto || Watching || Dead || Finished) return;
 		int slot = -1;
 		bool down = false;
 		if (@event is InputEventKey key && !key.Echo)
@@ -643,235 +324,442 @@ public partial class TapGameCore : Control
 			down = mb.Pressed;
 		}
 		if (slot < 0) return;
+		int action = slot % 2;
+		bool actionWasDown = ActionDown(action);
 		bool wasDown = Pressed[slot];
 		Pressed[slot] = down;
 		if (wasDown != down && LanNetwork.InMatch) LanNetwork.Instance.SpecKey(slot, down, gametime);
-		if (down && !wasDown)
+		if (wasDown == down) return;
+		// An action already held by its other source doesn't press again (osu!'s SimultaneousBindingMode.Unique).
+		if (down && !actionWasDown)
 		{
-			if (Field != null) CursorPos = FromScreen(Field.GetLocalMousePosition());
-			OnPress(GetRemainingTime(0f) / 0.001f);
+			if (Field != null) CursorPos = FromScreen(MouseLocal);
+			CursorPressedAt = gametime;
+			float now = GetRemainingTime(0f) / 0.001f;
+			if (Recording) Replay.AddInput(now, slot, CursorPos);
+			OnPress(now, action);
 		}
+		else if (Recording) Replay.AddInput(GetRemainingTime(0f) / 0.001f, down ? slot : Replay.ReleaseBase + slot, CursorPos);
 	}
 
-	private int WindowResult(float absOffset)
+	/// <summary>
+	/// Replays: plays every recorded input that is due, in the play's order. Key downs / ups at their exact times and cursor
+	/// positions, and the judging frames at their times: the same order and numbers as the play, so the same judgements.
+	/// </summary>
+	private void PlayInputs(double now)
 	{
-		if (absOffset <= W300) return 0;
-		if (absOffset <= W100) return 1;
-		if (absOffset <= W50) return 2;
-		return 3;
+		var cache = Replay.ReplayCache;
+		ReplayLegend last = null;
+		while (ReplayINT < cache.Count && cache[ReplayINT].T <= now)
+		{
+			var e = cache[ReplayINT++];
+			if (e.HasPos) last = e;
+			if (e.NoteTap == Replay.CursorSample) continue; // drawing only: that frame judged nothing
+			if (e.NoteTap == Replay.Tick)
+			{
+				CursorPos = new Vector2(e.X, e.Y);
+				JudgeTick(e.T);
+			}
+			else if (e.NoteTap == Replay.ReleaseAll) Array.Fill(Pressed, false);
+			else
+			{
+				bool down = e.NoteTap < Replay.ReleaseBase;
+				int slot = down ? e.NoteTap : e.NoteTap - Replay.ReleaseBase;
+				if (slot < 0 || slot >= Pressed.Length) continue;
+				int action = slot % 2;
+				bool actionWasDown = ActionDown(action);
+				Pressed[slot] = down;
+				if (down && !actionWasDown)
+				{
+					CursorPos = new Vector2(e.X, e.Y);
+					CursorPressedAt = e.T;
+					OnPress(e.T, action);
+				}
+			}
+		}
+		// Between recorded positions the cursor glides (drawing only: judging always sets it from the recording first).
+		var prev = last ?? _replayCursorFrom;
+		if (last != null) _replayCursorFrom = last;
+		var next = cache.Skip(ReplayINT).FirstOrDefault(e => e.HasPos);
+		if (prev != null && next != null && next.T > prev.T)
+			CursorPos = new Vector2(prev.X, prev.Y).Lerp(new Vector2(next.X, next.Y), Mathf.Clamp((float)((now - prev.T) / (next.T - prev.T)), 0f, 1f));
+		else if (prev != null) CursorPos = new Vector2(prev.X, prev.Y);
 	}
+	private ReplayLegend _replayCursorFrom;
+	/// <summary>Next replay input to play.</summary>
+	private int ReplayINT;
 
-	private void OnPress(float now)
+	/// <summary>A press goes to the first hovered circle / slider head that can still be hit (DrawableHitCircle.HitReceptor).</summary>
+	private void OnPress(double now, int action)
 	{
 		for (int i = FirstActive; i < Objects.Count; i++)
 		{
 			var o = Objects[i];
-			if (o.Time - Preempt > now) break;
-			if (o.Judged || o.HeadDone || o.Type == TapObjectType.Spinner) continue;
-			if (CursorPos.DistanceTo(o.Pos) > Radius) continue;
-
-			float offset = now - o.Time;
-			if (offset < -W50)
-			{
-				o.ShakeAt = now; // too early: shake, no judgement
-				return;
-			}
-			HitHead(o, WindowResult(Math.Abs(offset)), offset, now);
+			if (o.StartTime - Preempt > now) break;
+			if (o.Type == TapObjectType.Spinner) continue;
+			bool done = o.Type == TapObjectType.Circle ? o.Judged : o.Head.Judged;
+			if (done) continue;
+			if (CursorPos.DistanceTo(o.StackedPosition) > Radius) continue;
+			TryHit(o, now, action);
 			return;
 		}
 	}
 
-	private void HitHead(TapObject o, int result, float offset, float now)
+	private static bool CanBlock(TapObject o) => o.Type != TapObjectType.Spinner;
+	private static bool HeadJudged(TapObject o) => o.Type == TapObjectType.Circle ? o.Judged : o.Head.Judged;
+
+	/// <summary>DrawableHitCircle.CheckForResult(userTriggered) with osu!'s StartTimeOrderedHitPolicy.</summary>
+	private void TryHit(TapObject o, double now, int action)
 	{
-		if (o.Type == TapObjectType.Circle)
+		double offset = now - o.StartTime;
+		var result = OsuRuleset.ResultFor(Diff, offset);
+
+		// Notelock: an earlier circle that isn't judged yet blocks this one until its own time has come.
+		bool blocked = false;
+		for (int i = FirstActive; i < Objects.Count && Objects[i] != o; i++)
 		{
-			ApplyJudge(o, result, offset, o.Pos, now);
+			var e = Objects[i];
+			if (e.StartTime >= o.StartTime) break;
+			if (CanBlock(e) && !HeadJudged(e) && now < e.StartTime) { blocked = true; break; }
+		}
+		if (blocked || result == null)
+		{
+			o.ShakeAt = (float)now;
 			return;
 		}
-		// Slider head: final judgement is decided at the slider end
-		o.HeadDone = true;
-		o.HeadResult = result;
-		o.HeadOffset = offset;
-		o.Tracking = true;
-		Sample.PlaySample(HitSoundPath);
+
+		if (o.Type == TapObjectType.Circle) JudgeObject(o, result.Value, offset, o.StackedPosition, now, true);
+		else HitHead(o, result.Value, offset, now, action);
+
+		// Everything earlier that could have been hit is missed now.
+		for (int i = FirstActive; i < Objects.Count && Objects[i] != o; i++)
+		{
+			var e = Objects[i];
+			if (e.StartTime >= o.StartTime) break;
+			if (!CanBlock(e) || HeadJudged(e)) continue;
+			if (e.Type == TapObjectType.Circle) JudgeObject(e, OsuResult.Miss, 0, e.StackedPosition, now, false);
+			else MissHead(e, now);
+		}
 	}
 
 	// ───────────────────────────── Judgement ─────────────────────────────
 
-	private void ApplyJudge(TapObject o, int result, float offset, Vector2 popupPos, float now)
+	/// <summary>A full judgement (circle, slider, spinner): one of Qlute's four counters.</summary>
+	private void JudgeObject(TapObject o, OsuResult result, double offset, Vector2 popupPos, double now, bool countOffset)
 	{
 		o.Judged = true;
 		o.Result = result;
 		o.JudgedAt = now;
-		if (LanNetwork.InMatch) LanNetwork.Instance.SpecJudge(o.Index, result, now);
+		if (LanNetwork.InMatch) LanNetwork.Instance.SpecJudge(o.Index, OsuRuleset.ToQlute(result), (float)now);
 		switch (result)
 		{
-			case 0:
+			case OsuResult.Great:
 				SettingsOperator.Gameplaycfg.Max++;
-				SettingsOperator.Gameplaycfg.Combo++;
-				AddComboWeight(Game.PerformanceCalculator.WPerfect);
+				AddCombo(Game.PerformanceCalculator.WPerfect);
 				HealthBar.Heal((5 * (SettingsOperator.Gameplaycfg.Combo / 100)) + 1);
-				Popups.Add((popupPos, Skin.Element.JudgePerfect, now));
 				break;
-			case 1:
+			case OsuResult.Ok:
 				SettingsOperator.Gameplaycfg.Great++;
-				SettingsOperator.Gameplaycfg.Combo++;
-				AddComboWeight(Game.PerformanceCalculator.WGreat);
+				AddCombo(Game.PerformanceCalculator.WGreat);
 				HealthBar.Heal((3 * (SettingsOperator.Gameplaycfg.Combo / 300)) + 1);
-				Popups.Add((popupPos, Skin.Element.JudgeGreat, now));
 				break;
-			case 2:
+			case OsuResult.Meh:
 				SettingsOperator.Gameplaycfg.Meh++;
-				SettingsOperator.Gameplaycfg.Combo++;
-				AddComboWeight(Game.PerformanceCalculator.WMeh);
+				AddCombo(Game.PerformanceCalculator.WMeh);
 				HealthBar.Heal((1 * (SettingsOperator.Gameplaycfg.Combo / 500)) + 1);
-				Popups.Add((popupPos, Skin.Element.JudgeMeh, now));
 				break;
 			default:
 				SettingsOperator.Gameplaycfg.Bad++;
 				BadCombo++;
 				HealthBar.Damage(5 * BadCombo);
-				Popups.Add((popupPos, Skin.Element.JudgeMiss, now));
 				ComboBreak();
 				break;
 		}
-		if (result < 3)
+		Popups.Add((popupPos, result, (float)now));
+		if (result != OsuResult.Miss)
 		{
 			BadCombo = 0;
-			Sample.PlaySample(HitSoundPath);
-			ComboAnimation();
-			if (o.Type != TapObjectType.Spinner)
-			{
-				SettingsOperator.Addms(offset, result);
-				HitOffsets.Add(offset);
-				SettingsOperator.Gameplaycfg.ms = ComputeUnstableRate();
-			}
+			if (o.Type == TapObjectType.Circle) PlayHitSound(o.Sound);
+			if (countOffset) AddOffset(offset, result);
+		}
+	}
+
+	private void AddOffset(double offset, OsuResult result)
+	{
+		SettingsOperator.Addms((float)offset, OsuRuleset.ToQlute(result));
+		HitOffsets.Add((float)offset);
+		SettingsOperator.Gameplaycfg.ms = HitOffsets.Value;
+	}
+
+	private void AddCombo(int weight)
+	{
+		SettingsOperator.Gameplaycfg.Combo++;
+		scoreCombo++;
+		comboPortion += Game.PerformanceCalculator.ComboWeight(weight, scoreCombo);
+		ComboAnimation();
+	}
+
+	/// <summary>Slider head / tick / repeat: combo only (osu! classic slider scoring).</summary>
+	private void TickCombo()
+	{
+		SettingsOperator.Gameplaycfg.Combo++;
+		BadCombo = 0;
+		ComboAnimation();
+	}
+
+	private void HitHead(TapObject o, OsuResult result, double offset, double now, int action)
+	{
+		var head = o.Head;
+		head.Judged = true;
+		head.Hit = result != OsuResult.Miss;
+		head.JudgedAt = now;
+		o.HeadAction = action;
+		if (head.Hit)
+		{
+			TickCombo();
+			PlayHitSound(o.NodeSounds.Count > 0 ? o.NodeSounds[0] : o.Sound);
+			AddOffset(offset, result);
+			PostProcessHeadJudgement(o, now);
+		}
+		else HeadMissed(o);
+	}
+
+	private void MissHead(TapObject o, double now)
+	{
+		o.Head.Judged = true;
+		o.Head.Hit = false;
+		o.Head.JudgedAt = now;
+		HeadMissed(o);
+	}
+
+	private void HeadMissed(TapObject o)
+	{
+		HealthBar.Damage(3);
+		ComboBreak();
+	}
+
+	private bool InFollowArea(TapObject o, double now, bool expanded)
+	{
+		float radius = Radius * (expanded ? OsuRuleset.FollowArea : 1f);
+		return CursorPos.DistanceSquaredTo(o.BallAt(now)) <= radius * radius;
+	}
+
+	/// <summary>SliderInputManager.PostProcessHeadJudgement: a late head hit settles the ticks it skipped.</summary>
+	private void PostProcessHeadJudgement(TapObject o, double now)
+	{
+		if (!o.Head.Hit || !InFollowArea(o, now, true)) return;
+		float radius = Radius * OsuRuleset.FollowArea;
+		bool allInRange = true;
+		foreach (var n in o.Nested)
+		{
+			if (n.Judged) continue;
+			if (n.Time > now) break;
+			if ((o.BallAt(n.Time) - CursorPos).LengthSquared() > radius * radius) { allInRange = false; break; }
+		}
+		foreach (var n in o.Nested)
+		{
+			if (n.Judged) continue;
+			if (n.Time > now) break;
+			NestedResult(o, n, allInRange, now);
+		}
+		UpdateTracking(o, now, allInRange || InFollowArea(o, now, false));
+	}
+
+	/// <summary>SliderInputManager.updateTracking.</summary>
+	private void UpdateTracking(TapObject o, double now, bool validPosition)
+	{
+		int? headAction = o.Head.Judged && o.HeadAction >= 0 ? o.HeadAction : null;
+		if (headAction == null) o.AcceptAnyKeyAfter = null;
+		if (headAction != null && o.AcceptAnyKeyAfter == null && !PrevActions[1 - headAction.Value])
+			o.AcceptAnyKeyAfter = now;
+
+		bool validAction = false;
+		for (int a = 0; a < 2; a++)
+		{
+			if (!ActionDown(a)) continue;
+			if (headAction.HasValue && (!o.AcceptAnyKeyAfter.HasValue || now <= o.AcceptAnyKeyAfter.Value))
+				validAction |= a == headAction.Value;
+			else validAction = true;
+		}
+		o.Tracking = (!o.Judged || now <= o.EndTime) && validPosition && validAction;
+	}
+
+	private void NestedResult(TapObject o, TapNested n, bool hit, double now)
+	{
+		n.Judged = true;
+		n.Hit = hit;
+		n.JudgedAt = now;
+		if (n.Kind == TapNestedKind.Tail)
+		{
+			// Classic tail: no combo either way, but it counts towards the slider's judgement.
+			if (hit) PlayHitSound(o.NodeSounds.Count > 0 ? o.NodeSounds[^1] : o.Sound);
+			return;
+		}
+		if (hit)
+		{
+			TickCombo();
+			if (n.Kind == TapNestedKind.Tick) Sample.PlaySample(Skin.Element.SoundPath($"{Bank}-slidertick.wav"));
+			else if (n.Kind == TapNestedKind.Repeat) PlayHitSound(o.NodeSounds.Count > n.SpanIndex + 1 ? o.NodeSounds[n.SpanIndex + 1] : o.Sound);
+		}
+		else
+		{
+			HealthBar.Damage(2);
+			ComboBreak();
 		}
 	}
 
 	private void ComboBreak()
 	{
-		if (SettingsOperator.Gameplaycfg.Combo > 50) Sample.PlaySample("res://SelectableSkins/Slia/Sounds/combobreak.wav");
+		if (SettingsOperator.Gameplaycfg.Combo > 50) Sample.PlaySample(Skin.Element.SoundPath("combobreak.wav"));
 		SettingsOperator.Gameplaycfg.Combo = 0;
+		scoreCombo = 0;
 		ComboAnimation();
-		if (HurtAnimation != null && HurtAnimation.IsRunning()) HurtAnimation.Stop();
-		if (GetTree().CurrentScene is CanvasItem canvasScene) canvasScene.Modulate = new Color(1f, 0.5f, 0.5f, 1f);
-		HurtAnimation = CreateTween();
-		HurtAnimation.TweenProperty(GetTree().CurrentScene, "modulate", new Color(1f, 1f, 1f, 1f), 0.5f)
-			.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
+		if (Gameplay.MissFlash)
+		{
+			if (HurtAnimation != null && HurtAnimation.IsRunning()) HurtAnimation.Stop();
+			if (GetTree().CurrentScene is CanvasItem canvasScene) canvasScene.Modulate = new Color(1f, 0.5f, 0.5f, 1f);
+			HurtAnimation = CreateTween();
+			HurtAnimation.TweenProperty(GetTree().CurrentScene, "modulate", new Color(1f, 1f, 1f, 1f), 0.5f)
+				.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
+		}
 	}
-
-	private float ComputeUnstableRate() => HitOffsets.Value;
 
 	public static float ReloadAccuracy(int max, int great, int meh, int bad) => Gameplay.ReloadAccuracy(max, great, meh, bad);
 
 	// ───────────────────────────── Game tick ─────────────────────────────
 
-	private void UpdateAuto(float now)
+	private void UpdateAuto(double now)
 	{
 		AutoHeld = false;
 		int next = -1;
 		for (int i = FirstActive; i < Objects.Count; i++)
 		{
 			var o = Objects[i];
-			if (o.Time > now) { next = i; break; }
-			if (o.EndTime >= now && o.Type != TapObjectType.Circle)
+			if (o.StartTime > now) { next = i; break; }
+			// Keep holding a slider until it's judged: a long frame can jump past its end before the tail is checked.
+			if (o.Type != TapObjectType.Circle && !o.Judged && (o.EndTime >= now || o.Type == TapObjectType.Slider))
 			{
 				AutoHeld = true;
-				CursorPos = o.Type == TapObjectType.Slider
-					? o.SliderBallAt(now)
-					: SpinnerCenter + new Vector2(Mathf.Cos(now * 0.035f), Mathf.Sin(now * 0.035f)) * 60f;
+				if (o.Type == TapObjectType.Slider) CursorPos = o.BallAt(now);
+				else
+				{
+					AutoSpinAngle = (float)(now * 0.0503); // 8 turns a second
+					CursorPos = SpinnerCenter + new Vector2(Mathf.Cos(AutoSpinAngle), Mathf.Sin(AutoSpinAngle)) * 60f;
+				}
 				return;
 			}
 		}
 		if (next < 0) return;
 		var target = Objects[next];
 		var prev = next > 0 ? Objects[next - 1] : null;
-		Vector2 from = prev?.Type == TapObjectType.Spinner ? SpinnerCenter : prev?.EndPos ?? target.Pos;
-		float start = prev?.EndTime ?? (target.Time - 1000);
-		float span = Math.Max(1, target.Time - start);
-		float t = Mathf.Clamp((now - start) / span, 0, 1);
+		Vector2 from = prev == null ? target.StackedPosition : prev.Type == TapObjectType.Spinner ? CursorPos : prev.StackedEndPosition;
+		double start = prev?.EndTime ?? (target.StartTime - 1000);
+		double span = Math.Max(1, target.StartTime - start);
+		float t = Mathf.Clamp((float)((now - start) / span), 0, 1);
 		t = 1f - (1f - t) * (1f - t); // ease out
-		CursorPos = from.Lerp(target.Pos, t);
+		Vector2 to = target.Type == TapObjectType.Spinner ? SpinnerCenter + new Vector2(60, 0) : target.StackedPosition;
+		CursorPos = from.Lerp(to, t);
 	}
 
 	private void GameTick(double delta)
 	{
-		float now = gametime;
-		float dtMs = (float)delta * 1000f * AudioPlayer.Instance.PitchScale;
+		double now = gametime;
+		if (Watching)
+		{
+			PlayInputs(now);
+			VisualTick(now);
+			return;
+		}
 
 		if (Auto) UpdateAuto(now);
-		else if (Field != null) CursorPos = FromScreen(Field.GetLocalMousePosition());
-		if (LanNetwork.InMatch) LanNetwork.Instance.SpecCursor(now, CursorPos);
+		else if (Field != null) CursorPos = FromScreen(MouseLocal);
+		if (LanNetwork.InMatch) LanNetwork.Instance.SpecCursor((float)now, CursorPos);
 
+		VisualTick(now);
+		if (!Recording)
+		{
+			JudgeTick(now, delta);
+			return;
+		}
+		// Replays keep the frames that changed the judging exactly, and the cursor's path ~60 times a second for drawing.
+		int before = JudgeStamp(now);
+		JudgeTick(now, delta);
+		bool judged = JudgeStamp(now) != before;
+		if (judged || (CursorPos != _lastTickPos && now - _lastTickTime >= CursorSampleMs))
+		{
+			Replay.AddInput((float)now, judged ? Replay.Tick : Replay.CursorSample, CursorPos);
+			_lastTickTime = (float)now;
+			_lastTickPos = CursorPos;
+		}
+	}
+
+	/// <summary>
+	/// Everything the judging changes on its own with time. A frame that leaves it the same can be left out of a replay:
+	/// playing it back without that frame ends up in the same place.
+	/// </summary>
+	private int JudgeStamp(double now)
+	{
+		var h = new HashCode();
+		h.Add(FirstActive);
+		h.Add(PrevActions[0]);
+		h.Add(PrevActions[1]);
+		h.Add(SettingsOperator.Gameplaycfg.Combo);
+		for (int i = FirstActive; i < Objects.Count; i++)
+		{
+			var o = Objects[i];
+			if (o.StartTime - Preempt > now) break;
+			h.Add(o.Judged);
+			h.Add(o.Tracking);
+			h.Add(o.AcceptAnyKeyAfter);
+			h.Add(o.SpinLastAngle);
+			h.Add(o.CompletedSpins);
+			h.Add(o.SpinCompletedAt);
+			if (o.Spin != null) h.Add(o.Spin.TotalRotation);
+			foreach (var n in o.Nested) h.Add(n.Judged);
+		}
+		return h.ToHashCode();
+	}
+
+	/// <summary>Breaks and judgement popups going away (drawing only).</summary>
+	private void VisualTick(double now)
+	{
 		// Break detection (long gap before the next object)
 		if (!BreakTime && songstarted)
 		{
 			int n = FirstActive;
 			while (n < Objects.Count && Objects[n].Judged) n++;
-			bool busy = Objects.Skip(FirstActive).Take(n - FirstActive + 1).Any(o => o.Time <= now && !o.Judged);
-			if (n < Objects.Count && !busy && Objects[n].Time - Preempt - now >= 4500)
-				BreakNow((int)(Objects[n].Time - Preempt));
+			bool busy = false;
+			for (int i = FirstActive; i < Objects.Count && i <= n; i++)
+				if (Objects[i].StartTime <= now && !Objects[i].Judged) { busy = true; break; }
+			if (n < Objects.Count && !busy && Objects[n].StartTime - Preempt - now >= 4500)
+				BreakNow((int)(Objects[n].StartTime - Preempt));
 		}
+		Popups.RemoveAll(p => now - p.time > 1000);
+	}
 
+	/// <summary>One frame of judging at <paramref name="now"/>, with the cursor at <see cref="CursorPos"/>.</summary>
+	private void JudgeTick(double now, double delta = 0)
+	{
+		float rate = Math.Abs(AudioPlayer.Instance.PitchScale);
 		for (int i = FirstActive; i < Objects.Count; i++)
 		{
 			var o = Objects[i];
-			if (o.Time - Preempt > now) break;
+			if (o.StartTime - Preempt > now) break;
 			if (o.Judged) continue;
 
 			switch (o.Type)
 			{
 				case TapObjectType.Circle:
-					if (Auto && now >= o.Time) HitHead(o, 0, now - o.Time, now);
-					else if (now - o.Time > W50) ApplyJudge(o, 3, 0, o.Pos, now);
+					if (Auto && now >= o.StartTime) JudgeObject(o, OsuResult.Great, now - o.StartTime, o.StackedPosition, now, true);
+					else if (now - o.StartTime > Diff.Meh) JudgeObject(o, OsuResult.Miss, 0, o.StackedPosition, now, false);
 					break;
 
 				case TapObjectType.Slider:
-					if (!o.HeadDone)
-					{
-						if (Auto && now >= o.Time) HitHead(o, 0, now - o.Time, now);
-						else if (now - o.Time > W50 || now >= o.EndTime)
-						{
-							o.HeadDone = true;
-							o.HeadResult = 3;
-							o.Tracking = false;
-							ComboBreak();
-						}
-					}
-					if (now >= o.Time && now <= o.EndTime)
-					{
-						var ball = o.SliderBallAt(now);
-						float follow = o.Tracking ? Radius * 2.4f : Radius;
-						o.Tracking = Held && CursorPos.DistanceTo(ball) <= follow;
-						if (o.Tracking) o.TrackedMs += dtMs;
-					}
-					if (now >= o.EndTime) FinishSlider(o, now);
+					TickSlider(o, now);
 					break;
 
 				case TapObjectType.Spinner:
-					if (now >= o.Time && now <= o.EndTime)
-					{
-						if (Held)
-						{
-							var v = CursorPos - SpinnerCenter;
-							float angle = Mathf.Atan2(v.Y, v.X);
-							if (!float.IsNaN(o.SpinLastAngle) && v.Length() > 2f)
-							{
-								float d = Mathf.Wrap(angle - o.SpinLastAngle, -Mathf.Pi, Mathf.Pi);
-								float cap = 8f * Mathf.Tau * (float)delta; // ~480rpm max
-								o.SpinTotal += Mathf.Clamp(d, -cap, cap);
-							}
-							o.SpinLastAngle = angle;
-						}
-						else o.SpinLastAngle = float.NaN;
-					}
-					if (now > o.EndTime)
-					{
-						float ratio = Math.Abs(o.SpinTotal) / Mathf.Tau / o.SpinRequired;
-						int result = ratio >= 1f ? 0 : ratio >= 0.75f ? 1 : ratio >= 0.5f ? 2 : 3;
-						ApplyJudge(o, result, 0, SpinnerCenter, now);
-					}
+					TickSpinner(o, now, (float)delta, rate);
 					break;
 			}
 		}
@@ -879,19 +767,95 @@ public partial class TapGameCore : Control
 		while (FirstActive < Objects.Count && Objects[FirstActive].Judged && now - Objects[FirstActive].JudgedAt > 300)
 			FirstActive++;
 
-		Popups.RemoveAll(p => now - p.time > 700);
+		PrevActions[0] = ActionDown(0);
+		PrevActions[1] = ActionDown(1);
 	}
 
-	private void FinishSlider(TapObject o, float now)
+	private void TickSlider(TapObject o, double now)
 	{
-		float frac = o.TrackedMs / o.Duration;
-		int head = o.HeadResult < 0 ? 3 : o.HeadResult;
-		int result;
-		if (head <= 2 && frac >= 0.9f) result = head;
-		else if (head <= 2 && frac >= 0.5f) result = Math.Max(head, 1);
-		else if (head <= 2 || frac >= 0.5f) result = 2;
-		else result = 3;
-		ApplyJudge(o, result, head <= 2 ? o.HeadOffset : 0, o.EndPos, now);
+		var head = o.Head;
+		if (!head.Judged)
+		{
+			if (Auto && now >= o.StartTime) HitHead(o, OsuResult.Great, now - o.StartTime, now, 0);
+			else if (now - o.StartTime > Diff.Meh) MissHead(o, now);
+		}
+
+		UpdateTracking(o, now, InFollowArea(o, now, o.Tracking));
+
+		// SliderInputManager.TryJudgeNestedObject, in order.
+		for (int k = 1; k < o.Nested.Count; k++)
+		{
+			var n = o.Nested[k];
+			if (n.Judged) continue;
+			double offset = now - n.Time;
+			if (n.Kind == TapNestedKind.Tail)
+			{
+				if (offset < OsuRuleset.TailLeniency) break;
+				// The tail only goes after every tick / repeat before it.
+				if (k > 1 && !o.Nested[k - 1].Judged) break;
+			}
+			else if (offset < 0) break;
+			if (!head.Judged) break;
+			if (o.Tracking) NestedResult(o, n, true, now);
+			else if (offset >= 0) NestedResult(o, n, false, now);
+			else break;
+		}
+
+		// DrawableSlider.CheckForResult with classic slider behaviour.
+		if (o.Tail.Judged && now >= o.EndTime)
+		{
+			int total = o.Nested.Count, hit = o.Nested.Count(x => x.Hit);
+			OsuResult result = hit == total ? OsuResult.Great
+				: hit == 0 ? OsuResult.Miss
+				: (double)hit / total >= 0.5 ? OsuResult.Ok : OsuResult.Meh;
+			o.Tracking = false;
+			JudgeObject(o, result, 0, o.StackedEndPosition, now, false);
+		}
+	}
+
+	private void TickSpinner(TapObject o, double now, float delta, float rate)
+	{
+		if (now < o.StartTime) return;
+		bool spinnable = now >= o.StartTime && now < o.EndTime;
+		var screenCentre = ToScreen(SpinnerCenter);
+		float delta180;
+		if (Auto)
+		{
+			delta180 = Math.Min(179f, delta * 2880f * rate); // 480 rpm
+			o.Tracking = spinnable;
+			if (o.Tracking) o.Spin.ReportDelta(delta180);
+		}
+		else
+		{
+			var v = ToScreen(CursorPos) - screenCentre;
+			float thisAngle = -Mathf.RadToDeg(Mathf.Atan2(v.X, v.Y));
+			delta180 = float.IsNaN(o.SpinLastAngle) ? 0 : thisAngle - o.SpinLastAngle;
+			if (delta180 > 180) delta180 -= 360;
+			if (delta180 < -180) delta180 += 360;
+			o.SpinLastAngle = thisAngle;
+			o.Tracking = spinnable && Held;
+			if (o.Tracking) o.Spin.ReportDelta(delta180 * rate);
+		}
+
+		if (o.SpinProgress >= 1) o.SpinCompletedAt ??= now;
+
+		// One spinner tick per full spin; spins past the requirement (+2) are bonus.
+		int spins = (int)(o.Spin.TotalRotation / 360);
+		while (o.CompletedSpins < spins)
+		{
+			o.CompletedSpins++;
+			if (o.CompletedSpins > o.SpinsRequiredForBonus)
+				Sample.PlaySample(Skin.Element.SoundPath("spinnerbonus.wav"));
+		}
+
+		if (now >= o.EndTime)
+		{
+			float p = o.SpinProgress;
+			var result = p >= 1 ? OsuResult.Great : p > 0.9f ? OsuResult.Ok : p > 0.75f ? OsuResult.Meh : OsuResult.Miss;
+			o.Tracking = false;
+			if (result != OsuResult.Miss) PlayHitSound(o.Sound);
+			JudgeObject(o, result, 0, SpinnerCenter, now, false);
+		}
 	}
 
 	// ───────────────────────────── Per-frame ─────────────────────────────
@@ -915,7 +879,8 @@ public partial class TapGameCore : Control
 			scoretween.Play();
 		}
 		SettingsOperator.Gameplaycfg.Score = scoreint;
-		Cursor.CursorVisible = true;
+		// An osu! skin's cursor is drawn on the playfield while playing; the normal one is back for the results / fail menu.
+		Cursor.CursorVisible = !HasSkinCursor || Watching || Finished || Dead;
 
 		try
 		{
@@ -934,6 +899,7 @@ public partial class TapGameCore : Control
 				SettingsOperator.Gameplaycfg.pp = CurrentPerformance(true);
 				score = ScoreCalc.ProcessScore(SettingsOperator.Gameplaycfg.NoteCount, SettingsOperator.Gameplaycfg.Max,
 					SettingsOperator.Gameplaycfg.Great, SettingsOperator.Gameplaycfg.Meh, SettingsOperator.Gameplaycfg.Bad, comboPortion, scoreMult);
+				Gameplay.score = score; // the replay's "#Score"
 				Replay.SaveReplay();
 				ApiOperator.SS();
 				if (!SettingsOperator.Marathon)
@@ -1021,6 +987,11 @@ public partial class TapGameCore : Control
 	// ───────────────────────────── Drawing ─────────────────────────────
 
 	private Vector2 ToScreen(Vector2 p) => FieldOffset + p * FieldScale;
+	/// <summary>Dev self-test (ModeSelfTest's bot): stands in for the mouse, in playfield pixels.</summary>
+	public static Vector2? TestMouse;
+	private Vector2 MouseLocal => TestMouse ?? Field.GetLocalMousePosition();
+	/// <summary>osu! units → playfield pixels (for the self-test bot).</summary>
+	public Vector2 OsuToField(Vector2 p) => ToScreen(p);
 	private Vector2 FromScreen(Vector2 s) => (s - FieldOffset) / FieldScale;
 
 	private void UpdateFieldTransform(Vector2 size)
@@ -1029,92 +1000,351 @@ public partial class TapGameCore : Control
 		FieldOffset = new Vector2((size.X - FieldSize.X * FieldScale) / 2f, (size.Y - FieldSize.Y * FieldScale) / 2f + 8f * FieldScale);
 	}
 
+	private bool HasSkinCursor => LSkin?.GetTexture("cursor") != null;
+
+	/// <summary>Draws a skin texture centred on <paramref name="centre"/>; <paramref name="pxPerUnit"/> = screen px per SD pixel.</summary>
+	private static void DrawTex(Control c, SkinTexture t, Vector2 centre, float pxPerUnit, Color mod, float rotation = 0f)
+	{
+		if (t == null || mod.A <= 0.001f) return;
+		var size = t.Size * pxPerUnit;
+		if (rotation == 0f)
+		{
+			c.DrawTextureRect(t.Texture, new Rect2(centre - size / 2f, size), false, mod);
+			return;
+		}
+		c.DrawSetTransform(centre, rotation, Vector2.One);
+		c.DrawTextureRect(t.Texture, new Rect2(-size / 2f, size), false, mod);
+		c.DrawSetTransform(Vector2.Zero, 0f, Vector2.One);
+	}
+
 	public void DrawField(Control c)
 	{
 		UpdateFieldTransform(c.Size);
 		float now = gametime;
 		float r = Radius * FieldScale;
 		var font = ThemeDB.FallbackFont;
+		var skin = LSkin;
 		SweepSliderBodies(now);
 
-		// Find visible range then draw back-to-front so earlier objects sit on top
+		// Visible range, drawn back-to-front so earlier objects sit on top
 		int last = FirstActive;
-		while (last < Objects.Count && Objects[last].Time - Preempt <= now) last++;
+		while (last < Objects.Count && Objects[last].StartTime - Preempt <= now) last++;
+		if (skin == null || skin.GetTexture("followpoint") == null) DrawFollowPoints(c, now, last);
 		for (int i = last - 1; i >= FirstActive; i--)
 		{
 			var o = Objects[i];
 			float fadeOut = FadeOutMs(o);
 			if (o.Judged && now - o.JudgedAt > fadeOut) continue;
-			float appear = o.Time - Preempt;
-			float alpha = Mathf.Clamp((now - appear) / FadeIn, 0f, 1f);
-			if (o.Judged) alpha *= 1f - Mathf.Clamp((now - o.JudgedAt) / fadeOut, 0f, 1f);
-			var col = ComboColours[o.ComboColour % ComboColours.Count];
+			float alpha = Mathf.Clamp((float)((now - (o.StartTime - Preempt)) / FadeIn), 0f, 1f);
+			var col = ColourOf(o);
 
 			switch (o.Type)
 			{
 				case TapObjectType.Spinner:
-					DrawSpinner(c, o, now, alpha, font);
+					if (o.Judged) alpha *= 1f - Mathf.Clamp((float)((now - o.JudgedAt) / fadeOut), 0f, 1f);
+					if (skin != null && (skin.GetTexture("spinner-background") != null || skin.GetTexture("spinner-top") != null))
+						DrawLegacySpinner(c, o, now, alpha, skin);
+					else DrawSpinner(c, o, now, alpha, font);
 					break;
 
 				case TapObjectType.Slider:
-					DrawSliderBody(c, o, now, alpha, r, col);
-					if (!o.HeadDone) DrawCircleObject(c, o, now, alpha, r, col, font);
-					if (now >= o.Time && !o.Judged)
-					{
-						var ball = ToScreen(o.SliderBallAt(now));
-						c.DrawCircle(ball, r * 0.85f, col.Lightened(0.25f));
-						c.DrawArc(ball, r * 0.85f, 0, Mathf.Tau, 48, Colors.White, Math.Max(2f, r * 0.1f), true);
-						if (o.Tracking)
-							c.DrawArc(ball, r * 2.4f, 0, Mathf.Tau, 64, new Color(1, 1, 1, 0.6f), Math.Max(2f, r * 0.08f), true);
-					}
+				{
+					float bodyAlpha = alpha;
+					if (o.Judged) bodyAlpha *= 1f - Mathf.Clamp((float)((now - o.JudgedAt) / fadeOut), 0f, 1f);
+					DrawSliderBody(c, o, now, bodyAlpha, r, col);
+					DrawSliderNested(c, o, now, bodyAlpha, r, col, skin);
+					DrawCircleObject(c, o, o.Head.Judged, o.Head.Hit, o.Head.JudgedAt, now, alpha, r, col, font, skin, true);
+					if (now >= o.StartTime && !o.Judged) DrawSliderBall(c, o, now, r, col, skin);
 					break;
+				}
 
 				default:
-					DrawCircleObject(c, o, now, alpha, r, col, font);
+					DrawCircleObject(c, o, o.Judged, o.Result != OsuResult.Miss, o.JudgedAt, now, alpha, r, col, font, skin, false);
 					break;
 			}
 		}
 
-		// Judgement popups
-		foreach (var (pos, tex, time) in Popups)
+		// Approach circles go above every object (osu! proxies them to the top layer).
+		for (int i = FirstActive; i < last; i++)
 		{
-			if (tex == null) continue;
-			float t = Mathf.Clamp((now - time) / 700f, 0f, 1f);
-			float h = r * 0.45f;
-			float w = h * tex.GetWidth() / Math.Max(1, tex.GetHeight());
-			var sp = ToScreen(pos) + new Vector2(0, -r * 0.2f - t * r * 0.4f);
-			c.DrawTextureRect(tex, new Rect2(sp - new Vector2(w, h) / 2f, new Vector2(w, h)), false, new Color(1, 1, 1, 1f - t * t));
+			var o = Objects[i];
+			if (o.Type == TapObjectType.Spinner || now >= o.StartTime || HeadJudged(o)) continue;
+			float alpha = Mathf.Clamp((float)((now - (o.StartTime - Preempt)) / Math.Min(FadeIn * 2, Preempt)), 0f, 1f);
+			float scale = 1f + 3f * Mathf.Clamp((float)((o.StartTime - now) / Preempt), 0f, 1f);
+			var col = ColourOf(o);
+			var pos = ToScreen(o.StackedPosition);
+			var tex = skin?.GetTexture("approachcircle");
+			if (tex != null) DrawTex(c, tex, pos, FieldScale * Diff.Scale * scale, new Color(col, alpha));
+			else
+			{
+				// A coloured ring with a soft glow, brightening as it closes in.
+				float close = 1f - Mathf.Clamp((scale - 1f) / 3f, 0f, 1f);
+				var ring = Top(col);
+				float w = Math.Max(2f, r * 0.085f);
+				c.DrawArc(pos, r * scale, 0, Mathf.Tau, 72, new Color(ring, alpha * (0.12f + 0.18f * close)), w * 3.2f, true);
+				c.DrawArc(pos, r * scale, 0, Mathf.Tau, 72, new Color(ring.Lerp(Colors.White, 0.35f * close), alpha), w, true);
+			}
 		}
 
-		// Auto cursor
-		if (Auto)
+		DrawPopups(c, now, r, skin);
+		DrawCursor(c, now, skin);
+	}
+
+	private void DrawPopups(Control c, float now, float r, LegacySkin skin)
+	{
+		foreach (var (pos, result, time) in Popups)
 		{
-			var cp = ToScreen(CursorPos);
-			c.DrawCircle(cp, 10f * FieldScale, new Color(1f, 0.85f, 0.4f, 0.9f));
-			c.DrawArc(cp, 10f * FieldScale, 0, Mathf.Tau, 24, Colors.White, 2f, true);
+			float age = now - time;
+			var sp = ToScreen(pos);
+			if (skin != null)
+			{
+				string name = result switch { OsuResult.Great => "hit300", OsuResult.Ok => "hit100", OsuResult.Meh => "hit50", _ => "hit0" };
+				var frames = skin.GetAnimation(name, true);
+				var tex = skin.FrameAt(frames, age, false);
+				if (tex != null)
+				{
+					// Legacy judgement animations: hits pop in and settle, misses drop in from big.
+					float life = result == OsuResult.Miss ? 500f : 600f;
+					if (age > life + 200) continue;
+					float a = age < 100 ? age / 100f : Mathf.Clamp(1f - (age - life) / 200f, 0f, 1f);
+					float s = result == OsuResult.Miss
+						? Mathf.Lerp(1.6f, 1f, Mathf.Clamp(age / 100f, 0, 1))
+						: age < 100 ? Mathf.Lerp(0.6f, 1.1f, age / 100f) : Mathf.Lerp(1.1f, 1f, Mathf.Clamp((age - 100) / 300f, 0, 1));
+					float drop = result == OsuResult.Miss ? Mathf.Clamp(age / life, 0, 1) * 20f * FieldScale : 0;
+					DrawTex(c, tex, sp + new Vector2(0, drop), FieldScale * 0.625f * s, new Color(1, 1, 1, a));
+					continue;
+				}
+			}
+			if (age > 700) continue;
+			var qtex = result switch
+			{
+				OsuResult.Great => Skin.Element.JudgePerfect,
+				OsuResult.Ok => Skin.Element.JudgeGreat,
+				OsuResult.Meh => Skin.Element.JudgeMeh,
+				_ => Skin.Element.JudgeMiss,
+			};
+			if (qtex == null) continue;
+			float t = Mathf.Clamp(age / 700f, 0f, 1f);
+			float h = r * 0.45f;
+			float w = h * qtex.GetWidth() / Math.Max(1, qtex.GetHeight());
+			var p = sp + new Vector2(0, -r * 0.2f - t * r * 0.4f);
+			c.DrawTextureRect(qtex, new Rect2(p - new Vector2(w, h) / 2f, new Vector2(w, h)), false, new Color(1, 1, 1, 1f - t * t));
 		}
 	}
 
-	private void DrawCircleObject(Control c, TapObject o, float now, float alpha, float r, Color col, Font font)
+	private void DrawCursor(Control c, float now, LegacySkin skin)
 	{
-		var pos = ToScreen(o.Pos);
+		var cursor = skin?.GetTexture("cursor");
+		var cp = ToScreen(CursorPos);
+		if (Finished || Dead) return;
+		if (cursor == null)
+		{
+			if (Auto || Watching)
+			{
+				// Replay / Auto cursor: a short fading trail, a soft glow and a ring that tightens while a key is down.
+				if (CursorTrail.Count == 0 || CursorTrail[^1].pos.DistanceTo(cp) > 2f) CursorTrail.Add((cp, now));
+				CursorTrail.RemoveAll(t => now - t.time > 120 || t.time > now);
+				float cr = 11f * FieldScale;
+				foreach (var (tp, tt) in CursorTrail)
+				{
+					float a = Mathf.Clamp(1f - (now - tt) / 120f, 0, 1);
+					c.DrawCircle(tp, cr * 0.45f * a, new Color(Accent, 0.45f * a));
+				}
+				float press = Held ? Mathf.Clamp((now - CursorPressedAt) / 80f, 0, 1) : 0;
+				c.DrawCircle(cp, cr * 1.6f, new Color(Accent, 0.18f));
+				c.DrawCircle(cp, cr * 0.42f, Colors.White);
+				c.DrawArc(cp, cr * (1f - 0.18f * press), 0, Mathf.Tau, 32, Colors.White, Math.Max(2f, 2.5f * FieldScale), true);
+			}
+			return;
+		}
+		// osu! cursor: SD pixels are 1024x768 screen pixels.
+		float px = c.Size.Y / 768f;
+		var trail = skin.GetTexture("cursortrail");
+		if (trail != null)
+		{
+			if (CursorTrail.Count == 0 || CursorTrail[^1].pos.DistanceTo(cp) > 2f) CursorTrail.Add((cp, now));
+			CursorTrail.RemoveAll(t => now - t.time > 150 || t.time > now);
+			foreach (var (pos, time) in CursorTrail)
+				DrawTex(c, trail, pos, px, new Color(1, 1, 1, Mathf.Clamp(1f - (now - time) / 150f, 0, 1) * 0.6f));
+		}
+		bool down = Held;
+		float expand = skin.CursorExpand && down ? Mathf.Lerp(1f, 1.2f, Mathf.Clamp((now - CursorPressedAt) / 100f, 0, 1)) : 1f;
+		float rot = skin.CursorRotate ? (float)(Time.GetTicksMsec() % 10000 / 10000.0 * Mathf.Tau) : 0f;
+		var at = skin.CursorCentre ? cp : cp + cursor.Size * px * expand / 2f;
+		DrawTex(c, cursor, at, px * expand, Colors.White, rot);
+		var middle = skin.GetTexture("cursormiddle");
+		if (middle != null) DrawTex(c, middle, skin.CursorCentre ? cp : cp + middle.Size * px / 2f, px, Colors.White);
+	}
+
+	/// <summary>Hit circle or slider head (+ number), with osu!'s legacy hit animation (scale to 1.4 and fade over 240 ms).</summary>
+	private void DrawCircleObject(Control c, TapObject o, bool judged, bool hit, double judgedAt, float now, float alpha, float r, Color col, Font font, LegacySkin skin, bool sliderHead)
+	{
+		float scale = 1f;
+		if (judged)
+		{
+			float t = (float)((now - judgedAt) / (hit ? 240.0 : 100.0));
+			if (t >= 1f) return;
+			alpha *= 1f - t;
+			if (hit) scale = 1f + 0.4f * (1f - (1f - t) * (1f - t));
+		}
+		var pos = ToScreen(o.StackedPosition);
 		float shake = now - o.ShakeAt < 200 ? Mathf.Sin((now - o.ShakeAt) * 0.12f) * 6f * FieldScale * (1f - (now - o.ShakeAt) / 200f) : 0f;
 		pos.X += shake;
-		c.DrawCircle(pos, r, new Color(col.R * 0.85f, col.G * 0.85f, col.B * 0.85f, alpha));
-		c.DrawArc(pos, r, 0, Mathf.Tau, 64, new Color(1, 1, 1, alpha), Math.Max(2f, r * 0.12f), true);
-		int fs = Math.Max(10, (int)(r * 0.9f));
-		c.DrawString(font, pos + new Vector2(-r, fs * 0.35f), o.ComboNumber.ToString(), HorizontalAlignment.Center, r * 2f, fs, new Color(1, 1, 1, alpha));
 
-		if (now < o.Time && !o.Judged)
+		var circle = skin == null ? null : sliderHead ? skin.GetTexture("sliderstartcircle") ?? skin.GetTexture("hitcircle") : skin.GetTexture("hitcircle");
+		if (circle != null)
 		{
-			float prog = Mathf.Clamp((o.Time - now) / Preempt, 0f, 1f);
-			float ar = r * (1f + 3f * prog);
-			c.DrawArc(pos, ar, 0, Mathf.Tau, 64, new Color(col.R, col.G, col.B, alpha), Math.Max(2f, r * 0.08f), true);
+			string baseName = sliderHead && skin.GetTexture("sliderstartcircle") != null ? "sliderstartcircle" : "hitcircle";
+			float px = FieldScale * Diff.Scale * scale;
+			DrawTex(c, circle, pos, px, new Color(col, alpha));
+			var overlay = skin.GetTexture(baseName + "overlay");
+			if (!skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
+			if (!judged) DrawSkinNumber(c, skin, o.ComboNumber, pos, FieldScale * Diff.Scale * 0.8f, alpha);
+			if (skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
+			return;
+		}
+
+		if (judged)
+		{
+			float age = (float)(now - judgedAt);
+			if (hit) DrawHitBurst(c, pos, r, col, age);
+			else
+			{
+				// A miss greys out and sinks.
+				float t = Mathf.Clamp(age / 100f, 0f, 1f);
+				DrawQluteCircle(c, pos + new Vector2(0, r * 0.25f * t), r * (1f - 0.1f * t), col.Lerp(new Color(0.4f, 0.38f, 0.45f), 0.8f), alpha, 0, false);
+			}
+			return;
+		}
+		DrawQluteCircle(c, pos, r, col, alpha, o.ComboNumber, true);
+	}
+
+	// ───────────────────────────── Qlute look (no skin images) ─────────────────────────────
+
+	private static Font _numberFont;
+	private static Font NumberFont => _numberFont ??= GD.Load<Font>("res://Fonts/font-bold.otf") ?? ThemeDB.FallbackFont;
+	private static readonly Color Accent = new("#b98cff");
+	private static readonly Color Cleared = new("#8dffb8");
+	private static Color Top(Color c) => c.Lerp(Colors.White, 0.32f);
+	private static Color Bottom(Color c) => c.Darkened(0.32f);
+
+	/// <summary>A filled disc shaded from <paramref name="top"/> to <paramref name="bottom"/>.</summary>
+	private static void GradientDisc(Control c, Vector2 centre, float r, Color top, Color bottom, float alpha, int segments = 48)
+	{
+		var pts = new Vector2[segments];
+		var cols = new Color[segments];
+		for (int i = 0; i < segments; i++)
+		{
+			float a = Mathf.Tau * i / segments;
+			pts[i] = centre + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * r;
+			var col = top.Lerp(bottom, (Mathf.Sin(a) + 1f) / 2f);
+			cols[i] = new Color(col, col.A * alpha);
+		}
+		c.DrawPolygon(pts, cols);
+	}
+
+	private static void Diamond(Control c, Vector2 p, float s, Color col)
+	{
+		if (s < 0.5f || col.A <= 0.001f) return;
+		c.DrawColoredPolygon(new[] { p + new Vector2(0, -s), p + new Vector2(s, 0), p + new Vector2(0, s), p + new Vector2(-s, 0) }, col);
+	}
+
+	/// <summary>Text centred on a point (by its cap height), with a soft shadow.</summary>
+	private static void CentredText(Control c, Font font, Vector2 centre, string text, int size, Color col)
+	{
+		float w = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+		float baseline = centre.Y + (font.GetAscent(size) - font.GetDescent(size)) * 0.5f - size * 0.08f;
+		var at = new Vector2(centre.X - w / 2f, baseline);
+		c.DrawString(font, at + new Vector2(0, Math.Max(1f, size * 0.05f)), text, HorizontalAlignment.Left, -1, size, new Color(0, 0, 0, 0.45f * col.A));
+		c.DrawString(font, at, text, HorizontalAlignment.Left, -1, size, col);
+	}
+
+	/// <summary>A glossy hit circle: shadow, shaded disc, a sheen across the top, a crisp white edge and the combo number.</summary>
+	private static void DrawQluteCircle(Control c, Vector2 pos, float r, Color col, float alpha, int number, bool showNumber)
+	{
+		if (alpha <= 0.001f) return;
+		c.DrawCircle(pos + new Vector2(0, r * 0.1f), r * 1.02f, new Color(0, 0, 0, 0.3f * alpha));
+		GradientDisc(c, pos, r * 0.95f, Top(col), Bottom(col), alpha);
+		c.DrawArc(pos, r * 0.6f, 0, Mathf.Tau, 48, new Color(1, 1, 1, 0.14f * alpha), Math.Max(1f, r * 0.035f), true);
+		c.DrawArc(pos, r * 0.74f, -Mathf.Pi * 0.83f, -Mathf.Pi * 0.17f, 24, new Color(1, 1, 1, 0.26f * alpha), Math.Max(1.5f, r * 0.1f), true);
+		float edge = Math.Max(2f, r * 0.11f);
+		c.DrawArc(pos, r - edge / 2f, 0, Mathf.Tau, 64, new Color(1, 1, 1, 0.96f * alpha), edge, true);
+		if (showNumber) CentredText(c, NumberFont, pos, number.ToString(), Math.Max(10, (int)(r * 0.82f)), new Color(1, 1, 1, alpha));
+	}
+
+	/// <summary>A hit circle pops, leaves an expanding ring in its colour and a few sparks.</summary>
+	private static void DrawHitBurst(Control c, Vector2 pos, float r, Color col, float age)
+	{
+		if (age < 0 || age > 360) return;
+		float pop = Mathf.Clamp(age / 160f, 0f, 1f);
+		if (pop < 1) DrawQluteCircle(c, pos, r * (1f + 0.3f * Mathf.Ease(pop, 0.4f)), col, (1f - pop) * (1f - pop), 0, false);
+		float e = Mathf.Ease(age / 360f, 0.3f);
+		var ring = Top(col);
+		c.DrawCircle(pos, r * (1f + 0.25f * e), new Color(ring, 0.16f * (1f - e)));
+		c.DrawArc(pos, r * (1.05f + 0.5f * e), 0, Mathf.Tau, 64, new Color(ring, 1f - e), Math.Max(1.5f, r * 0.12f * (1f - e)), true);
+		for (int k = 0; k < 6; k++)
+		{
+			float a = Mathf.Tau * k / 6f + Mathf.Pi / 6f;
+			var dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+			Diamond(c, pos + dir * r * (1.1f + 0.8f * e), r * 0.1f * (1f - e), new Color(1, 1, 1, 1f - e));
+		}
+	}
+
+	/// <summary>Dots leading from one object to the next of the same combo, travelling along as the next one approaches.</summary>
+	private void DrawFollowPoints(Control c, float now, int last)
+	{
+		const float Spacing = 32f; // playfield units
+		for (int i = Math.Max(0, FirstActive - 1); i < last - 1 && i + 1 < Objects.Count; i++)
+		{
+			var a = Objects[i];
+			var b = Objects[i + 1];
+			if (b.NewCombo || a.Type == TapObjectType.Spinner || b.Type == TapObjectType.Spinner) continue;
+			Vector2 from = a.StackedEndPosition, to = b.StackedPosition;
+			float dist = from.DistanceTo(to);
+			if (dist < Radius * 2.6f) continue;
+			var dir = (to - from) / dist;
+			double t0 = a.EndTime, t1 = b.StartTime;
+			var tint = Top(ColourOf(b));
+			for (float d = Radius * 1.4f; d < dist - Radius * 1.4f; d += Spacing)
+			{
+				double at = t0 + (t1 - t0) * (d / dist);
+				float fadeIn = Mathf.Clamp((float)((now - (at - Preempt)) / 280.0), 0f, 1f);
+				float fadeOut = Mathf.Clamp((float)((at - now) / 160.0 + 1.0), 0f, 1f);
+				float alpha = fadeIn * fadeOut * 0.7f;
+				if (alpha <= 0.01f) continue;
+				var p = ToScreen(from + dir * d);
+				float s = Radius * FieldScale * 0.13f * (0.7f + 0.3f * fadeIn);
+				var n = new Vector2(-dir.Y, dir.X);
+				c.DrawColoredPolygon(new[] { p + dir * s * 1.4f, p + n * s, p - dir * s * 0.4f, p - n * s }, new Color(tint, alpha));
+			}
+		}
+	}
+
+	/// <summary>Combo number from the skin's HitCirclePrefix digits, with HitCircleOverlap.</summary>
+	private static void DrawSkinNumber(Control c, LegacySkin skin, int number, Vector2 centre, float px, float alpha)
+	{
+		var digits = number.ToString();
+		var texs = new SkinTexture[digits.Length];
+		float width = 0;
+		for (int i = 0; i < digits.Length; i++)
+		{
+			texs[i] = skin.GetTexture($"{skin.HitCirclePrefix}-{digits[i]}");
+			if (texs[i] == null) return;
+			width += texs[i].Size.X * px;
+		}
+		float overlap = skin.HitCircleOverlap * px;
+		width -= overlap * (digits.Length - 1);
+		float x = centre.X - width / 2f;
+		foreach (var t in texs)
+		{
+			var size = t.Size * px;
+			c.DrawTextureRect(t.Texture, new Rect2(new Vector2(x, centre.Y - size.Y / 2f), size), false, new Color(1, 1, 1, alpha));
+			x += size.X - overlap;
 		}
 	}
 
 	private const float SliderFadeOutMs = 200f;
-	private static float FadeOutMs(TapObject o) => o.Type == TapObjectType.Slider ? SliderFadeOutMs : 150f;
+	private static float FadeOutMs(TapObject o) => o.Type == TapObjectType.Slider ? Math.Max(SliderFadeOutMs, 240f) : o.Type == TapObjectType.Spinner ? 150f : 240f;
 	private readonly List<TapObject> ActiveBodies = new();
 
 	/// <summary>Frees slider body nodes once their fade-out has finished.</summary>
@@ -1123,109 +1353,337 @@ public partial class TapGameCore : Control
 		for (int i = ActiveBodies.Count - 1; i >= 0; i--)
 		{
 			var o = ActiveBodies[i];
-			if (!o.Judged || now - o.JudgedAt <= SliderFadeOutMs) continue;
+			if (!o.Judged || now - o.JudgedAt <= FadeOutMs(o)) continue;
 			if (IsInstanceValid(o.BodyGroup)) o.BodyGroup.QueueFree();
 			o.BodyGroup = null;
+			o.BodyLines = null;
 			ActiveBodies.RemoveAt(i);
 		}
 	}
 
-	private static Line2D MakeBodyLine(Color colour) => new Line2D
+	private static Shader _bodyShader;
+	private static Shader BodyShader => _bodyShader ??= GD.Load<Shader>("res://Shaders/SliderBody.gdshader");
+
+	/// <summary>(encoded distance from the edge, width as a fraction of the body diameter) for each stacked body line.</summary>
+	private static readonly (float p, float w)[] LegacyLayers = BuildLegacyLayers();
+	private static readonly (float p, float w)[] QluteLayers = BuildQluteLayers();
+
+	/// <summary>Qlute's slider body: shadow (outer 7%), a thin border, then a track shaded in 16 steps towards the middle.</summary>
+	private static (float, float)[] BuildQluteLayers()
 	{
-		DefaultColor = colour,
+		const int steps = 16;
+		var list = new List<(float, float)> { (0.03f, 1f), (0.09f, 0.93f) };
+		for (int k = 0; k < steps; k++) list.Add((0.12f + 0.88f * (k + 0.5f) / steps, 0.84f * (1f - (float)k / steps)));
+		return list.ToArray();
+	}
+
+	private static (float, float)[] BuildLegacyLayers()
+	{
+		const float shadow = 1f - 59f / 64f, border = 0.1875f;
+		const int steps = 8;
+		var list = new List<(float, float)> { (shadow / 2f, 1f), ((shadow + border) / 2f, 1f - shadow) };
+		for (int k = 0; k < steps; k++)
+		{
+			float p0 = border + (1f - border) * k / steps;
+			list.Add((p0 + (1f - border) / steps / 2f, 1f - p0));
+		}
+		return list.ToArray();
+	}
+
+	private static Line2D MakeBodyLine(float p) => new Line2D
+	{
+		DefaultColor = new Color(p, 0, 0, 1),
 		JointMode = Line2D.LineJointMode.Round,
 		BeginCapMode = Line2D.LineCapMode.Round,
 		EndCapMode = Line2D.LineCapMode.Round,
 		Antialiased = true,
 	};
 
+	private readonly List<Vector2> pathScratch = new();
+	private readonly List<Vector2> pointScratch = new();
+
 	private void DrawSliderBody(Control c, TapObject o, float now, float alpha, float r, Color col)
 	{
-		if (o.ScreenPath == null || !Mathf.IsEqualApprox(o.ScreenPathScale, FieldScale))
-		{
-			// Screen-space path with near-duplicate points dropped (they make Line2D joints glitch)
-			var list = new List<Vector2>();
-			foreach (var p in o.Path)
-			{
-				var sp = ToScreen(p);
-				if (list.Count == 0 || sp.DistanceTo(list[^1]) >= 1.5f) list.Add(sp);
-			}
-			var lastPt = ToScreen(o.Path[^1]);
-			if (list[^1] != lastPt) list.Add(lastPt);
-			if (list.Count < 2) list.Add(list[0] + new Vector2(0.5f, 0));
-			o.ScreenPath = list.ToArray();
-			o.ScreenPathScale = FieldScale;
-			o.BodyShownCount = -1;
-		}
-		var pts = o.ScreenPath;
-
+		var skin = LSkin;
 		if (o.BodyGroup == null && Field?.Bodies != null)
 		{
-			o.BodyGroup = new CanvasGroup();
-			o.BodyBorder = MakeBodyLine(Colors.White);
-			o.BodyFill = MakeBodyLine(new Color(col.R * 0.35f, col.G * 0.35f, col.B * 0.35f));
-			o.BodyGroup.AddChild(o.BodyBorder);
-			o.BodyGroup.AddChild(o.BodyFill);
+			bool legacy = skin != null;
+			var mat = new ShaderMaterial { Shader = BodyShader };
+			mat.SetShaderParameter("legacy", legacy);
+			mat.SetShaderParameter("border_colour", legacy ? skin.SliderBorder ?? Colors.White : Colors.White);
+			mat.SetShaderParameter("track_colour", legacy ? new Color(skin.SliderTrackOverride ?? col, 0.7f) : col);
+			o.BodyGroup = new CanvasGroup { Material = mat };
+			var newLayers = legacy ? LegacyLayers : QluteLayers;
+			o.BodyLines = new Line2D[newLayers.Length];
+			for (int i = 0; i < newLayers.Length; i++)
+			{
+				o.BodyLines[i] = MakeBodyLine(newLayers[i].p);
+				o.BodyGroup.AddChild(o.BodyLines[i]);
+			}
 			Field.Bodies.AddChild(o.BodyGroup);
 			Field.Bodies.MoveChild(o.BodyGroup, 0); // later sliders sit underneath earlier ones
 			ActiveBodies.Add(o);
+			o.BodyShownCount = -1;
 		}
 		if (o.BodyGroup == null) return;
 
-		// Snake the body in over the first third of the approach
-		float snake = Mathf.Clamp((now - (o.Time - Preempt)) / (Preempt / 3f), 0f, 1f);
-		int count = Math.Max(2, (int)Math.Ceiling(pts.Length * snake));
-		if (count != o.BodyShownCount)
+		// Snaking in over the first third of the approach, snaking out behind the ball on the last span (osu! defaults).
+		double snakeIn = Math.Clamp((now - (o.StartTime - Preempt)) / (Preempt / 3.0), 0, 1);
+		double p0 = 0, p1 = snakeIn;
+		if (now >= o.StartTime && o.Duration > 0)
 		{
-			var shown = count >= pts.Length ? pts : pts[..count];
-			o.BodyBorder.Points = shown;
-			o.BodyFill.Points = shown;
-			o.BodyShownCount = count;
-		}
-		o.BodyBorder.Width = r * 2f;
-		o.BodyFill.Width = r * 1.76f;
-		o.BodyGroup.SelfModulate = new Color(1, 1, 1, alpha);
-
-		// Reverse arrow indicator on the end that will bounce next
-		if (o.Slides > 1 && !o.Judged && snake >= 1f)
-		{
-			float slideDur = o.Duration / o.Slides;
-			int span = now < o.Time ? 0 : Math.Min(o.Slides - 1, (int)((now - o.Time) / slideDur));
-			if (span < o.Slides - 1)
+			double completion = Math.Clamp((now - o.StartTime) / o.Duration, 0, 1);
+			int span = Math.Min((int)(completion * o.SpanCount), o.SpanCount - 1);
+			if (span >= o.SpanCount - 1)
 			{
-				bool atEnd = span % 2 == 0;
-				var tip = atEnd ? pts[^1] : pts[0];
-				var back = atEnd ? pts[Math.Max(0, pts.Length - 6)] : pts[Math.Min(pts.Length - 1, 5)];
-				var dir = (back - tip).Normalized();
-				var nrm = new Vector2(-dir.Y, dir.X);
-				var a = tip + dir * r * 0.5f;
-				var tri = new[] { a, tip - dir * r * 0.15f + nrm * r * 0.4f, tip - dir * r * 0.15f - nrm * r * 0.4f };
-				c.DrawColoredPolygon(new[] { tri[0], tri[1], tri[2] }, new Color(1, 1, 1, alpha));
+				double spanProgress = completion * o.SpanCount - span;
+				if (span % 2 == 1) { p0 = 0; p1 = 1 - spanProgress; }
+				else { p0 = spanProgress; p1 = 1; }
+			}
+		}
+		int key = (int)(p0 * 2000) * 4096 + (int)(p1 * 2000);
+		if (key != o.BodyShownCount || !Mathf.IsEqualApprox(o.ScreenPathScale, FieldScale))
+		{
+			o.Path.GetPathToProgress(pathScratch, p0, p1);
+			pointScratch.Clear();
+			foreach (var p in pathScratch)
+			{
+				var sp = ToScreen(o.StackedPosition + p);
+				if (pointScratch.Count == 0 || sp.DistanceTo(pointScratch[^1]) >= 1.5f) pointScratch.Add(sp);
+			}
+			if (pathScratch.Count > 0)
+			{
+				var lastPt = ToScreen(o.StackedPosition + pathScratch[^1]);
+				if (pointScratch[^1] != lastPt) pointScratch.Add(lastPt);
+			}
+			if (pointScratch.Count == 1) pointScratch.Add(pointScratch[0] + new Vector2(0.5f, 0));
+			var pts = pointScratch.ToArray();
+			foreach (var line in o.BodyLines) line.Points = pts;
+			o.BodyShownCount = key;
+			o.ScreenPathScale = FieldScale;
+		}
+		var layers = skin != null && o.BodyLines.Length == LegacyLayers.Length ? LegacyLayers : QluteLayers;
+		for (int i = 0; i < o.BodyLines.Length && i < layers.Length; i++) o.BodyLines[i].Width = r * 2f * layers[i].w;
+		o.BodyGroup.SelfModulate = new Color(1, 1, 1, alpha);
+	}
+
+	/// <summary>Ticks, repeat arrows and the end circle.</summary>
+	private void DrawSliderNested(Control c, TapObject o, float now, float alpha, float r, Color col, LegacySkin skin)
+	{
+		if (alpha <= 0) return;
+		float px = FieldScale * Diff.Scale;
+
+		// End circle (osu! draws one at the end of every slider)
+		{
+			var endCircle = skin == null ? null : skin.GetTexture("sliderendcircle") ?? skin.GetTexture("hitcircle");
+			var endPos = ToScreen(o.StackedEndPosition);
+			if (endCircle != null && !(o.Tail.Judged && o.Tail.Hit && now - o.Tail.JudgedAt > 240))
+			{
+				string baseName = skin.GetTexture("sliderendcircle") != null ? "sliderendcircle" : "hitcircle";
+				DrawTex(c, endCircle, endPos, px, new Color(col, alpha));
+				DrawTex(c, skin.GetTexture(baseName + "overlay"), endPos, px, new Color(1, 1, 1, alpha));
+			}
+			else if (skin == null && !o.Tail.Judged)
+			{
+				c.DrawCircle(endPos, r * 0.8f, new Color(Bottom(col), 0.35f * alpha));
+				c.DrawArc(endPos, r * 0.8f, 0, Mathf.Tau, 48, new Color(1, 1, 1, 0.55f * alpha), Math.Max(1.5f, r * 0.06f), true);
+			}
+		}
+
+		var tickTex = skin?.GetTexture("sliderscorepoint");
+		foreach (var n in o.Nested)
+		{
+			if (n.Kind != TapNestedKind.Tick || n.Judged && n.Hit) continue;
+			if (now < n.Time - n.Preempt) continue;
+			if (n.Judged && now - n.JudgedAt > 150) continue;
+			float a = alpha * Mathf.Clamp((float)((now - (n.Time - n.Preempt)) / 150.0), 0, 1);
+			var p = ToScreen(o.StackedPosition + o.Path.PositionAt(n.PathProgress));
+			if (tickTex != null) DrawTex(c, tickTex, p, px, new Color(1, 1, 1, a));
+			else
+			{
+				c.DrawCircle(p, Math.Max(2.5f, r * 0.17f), new Color(Top(col), 0.5f * a));
+				Diamond(c, p, Math.Max(2f, r * 0.12f), new Color(1, 1, 1, a));
+			}
+		}
+
+		// Reverse arrow on the end that bounces next
+		if (o.SpanCount > 1 && !o.Judged)
+		{
+			var pts = o.Path.CalculatedPath;
+			if (pts.Count < 2) return;
+			int span = now < o.StartTime ? 0 : Math.Min(o.SpanCount - 1, (int)((now - o.StartTime) / o.SpanDuration));
+			if (span >= o.SpanCount - 1) return;
+			bool atEnd = span % 2 == 0;
+			var tipU = o.Path.PositionAt(atEnd ? 1 : 0);
+			var backU = o.Path.PositionAt(atEnd ? Math.Max(0, 1 - 6 / Math.Max(1, o.Path.Distance)) : Math.Min(1, 6 / Math.Max(1, o.Path.Distance)));
+			var tip = ToScreen(o.StackedPosition + tipU);
+			var dir = (ToScreen(o.StackedPosition + backU) - tip).Normalized();
+			var arrow = skin?.GetTexture("reversearrow");
+			if (arrow != null)
+			{
+				float beat = (float)((now % 300) / 300.0);
+				DrawTex(c, arrow, tip, px * Mathf.Lerp(1.3f, 1f, beat), new Color(1, 1, 1, alpha), dir.Angle());
+				return;
+			}
+			// Two chevrons pointing back along the slider, nudging on the beat.
+			var nrm = new Vector2(-dir.Y, dir.X);
+			float nudge = (float)((now % 300) / 300.0);
+			float w = Math.Max(2f, r * 0.11f);
+			for (int k = 0; k < 2; k++)
+			{
+				var apex = tip + dir * r * (0.42f + 0.22f * k + 0.08f * (1f - nudge));
+				var col2 = new Color(1, 1, 1, alpha * (k == 0 ? 1f : 0.6f));
+				c.DrawPolyline(new[] { apex - dir * r * 0.26f + nrm * r * 0.3f, apex, apex - dir * r * 0.26f - nrm * r * 0.3f }, col2, w, true);
 			}
 		}
 	}
 
+	private void DrawSliderBall(Control c, TapObject o, float now, float r, Color col, LegacySkin skin)
+	{
+		var ballU = o.BallAt(now);
+		var ball = ToScreen(ballU);
+		float px = FieldScale * Diff.Scale;
+		var frames = skin?.GetAnimation("sliderb", true, "");
+		if (frames != null && frames.Count > 0)
+		{
+			var ahead = o.BallAt(now + 10);
+			float angle = (ahead - ballU).LengthSquared() > 0.0001f ? (ahead - ballU).Angle() : 0f;
+			DrawTex(c, skin.GetTexture("sliderb-nd"), ball, px, Color.Color8(5, 5, 5));
+			var ballColour = skin.AllowSliderBallTint ? col : skin.SliderBall ?? Colors.White;
+			DrawTex(c, skin.FrameAt(frames, now - o.StartTime), ball, px, ballColour, angle);
+			if (o.Tracking)
+			{
+				var follow = skin.FrameAt(skin.GetAnimation("sliderfollowcircle", true), now - o.StartTime);
+				DrawTex(c, follow, ball, px, Colors.White);
+			}
+			return;
+		}
+		var followTex = o.Tracking ? skin?.FrameAt(skin.GetAnimation("sliderfollowcircle", true), now - o.StartTime) : null;
+		if (followTex != null) DrawTex(c, followTex, ball, px, Colors.White);
+		else if (o.Tracking)
+		{
+			// The area the cursor has to stay in, breathing on the beat.
+			float breathe = 1f + 0.04f * Mathf.Sin(now * 0.012f);
+			float fr = r * OsuRuleset.FollowArea * breathe;
+			c.DrawCircle(ball, fr, new Color(Top(col), 0.1f));
+			c.DrawArc(ball, fr, 0, Mathf.Tau, 72, new Color(Top(col), 0.85f), Math.Max(2f, r * 0.07f), true);
+		}
+		c.DrawCircle(ball, r * 1.05f, new Color(Top(col), 0.22f));
+		GradientDisc(c, ball, r * 0.78f, Colors.White, Top(col), 1f);
+		c.DrawArc(ball, r * 0.78f, 0, Mathf.Tau, 56, Colors.White, Math.Max(2f, r * 0.09f), true);
+		c.DrawCircle(ball, r * 0.2f, new Color(Bottom(col), 0.8f));
+	}
+
 	private void DrawSpinner(Control c, TapObject o, float now, float alpha, Font font)
 	{
+		if (alpha <= 0.001f) return;
 		var center = ToScreen(SpinnerCenter);
 		float maxR = 180f * FieldScale;
-		float progress = Mathf.Clamp(Math.Abs(o.SpinTotal) / Mathf.Tau / o.SpinRequired, 0f, 1f);
-		float timeLeft = Mathf.Clamp((o.EndTime - now) / o.Duration, 0f, 1f);
-		c.DrawCircle(center, maxR, new Color(0, 0, 0, 0.45f * alpha));
-		c.DrawArc(center, maxR * Math.Max(0.05f, timeLeft), 0, Mathf.Tau, 96, new Color(1, 1, 1, 0.8f * alpha), 3f, true);
-		var fill = progress >= 1f ? new Color(0.5f, 1f, 0.6f, alpha) : new Color(0.6f, 0.8f, 1f, alpha);
-		c.DrawArc(center, maxR * 0.35f, -Mathf.Pi / 2f, -Mathf.Pi / 2f + Mathf.Tau * progress, 96, fill, 10f * FieldScale, true);
-		float spin = o.SpinTotal;
-		c.DrawLine(center, center + new Vector2(Mathf.Cos(spin), Mathf.Sin(spin)) * maxR * 0.3f, new Color(1, 1, 1, alpha), 4f, true);
-		int fs = Math.Max(12, (int)(28 * FieldScale));
-		string label = now < o.Time ? "SPIN!" : $"{Math.Abs(o.SpinTotal) / Mathf.Tau:0.0} / {o.SpinRequired:0.0}";
-		c.DrawString(font, center + new Vector2(-maxR, maxR * 0.6f), label, HorizontalAlignment.Center, maxR * 2f, fs, new Color(1, 1, 1, alpha));
+		float progress = o.SpinProgress;
+		bool clear = progress >= 1f;
+		float timeLeft = Mathf.Clamp((float)((o.EndTime - now) / Math.Max(1, o.Duration)), 0f, 1f);
+		float spin = Mathf.DegToRad(o.Spin.TotalRotation);
+		var tone = clear ? Cleared : Accent;
+		float u = FieldScale;
+
+		// Body: a dark violet disc, a faint inner rim
+		c.DrawCircle(center + new Vector2(0, 6 * u), maxR * 1.02f, new Color(0, 0, 0, 0.3f * alpha));
+		GradientDisc(c, center, maxR, new Color("#211838"), new Color("#0c0918"), 0.88f * alpha, 96);
+		c.DrawArc(center, maxR, 0, Mathf.Tau, 128, new Color(tone, 0.55f * alpha), Math.Max(2f, 3 * u), true);
+
+		// Ring of dashes that turns with the player's spinning
+		const int dashes = 28;
+		for (int i = 0; i < dashes; i++)
+		{
+			float a0 = spin + Mathf.Tau * i / dashes;
+			c.DrawArc(center, maxR * 0.86f, a0, a0 + Mathf.Tau / dashes * 0.45f, 4, new Color(1, 1, 1, (i % 4 == 0 ? 0.55f : 0.22f) * alpha), Math.Max(2f, 7 * u), true);
+		}
+
+		// Progress: a track and a glowing arc from the top
+		float pr = maxR * 0.66f, pw = Math.Max(3f, 10 * u);
+		c.DrawArc(center, pr, 0, Mathf.Tau, 96, new Color(1, 1, 1, 0.08f * alpha), pw, true);
+		if (progress > 0)
+		{
+			float end = -Mathf.Pi / 2f + Mathf.Tau * progress;
+			c.DrawArc(center, pr, -Mathf.Pi / 2f, end, 96, new Color(tone, 0.2f * alpha), pw * 2f, true);
+			c.DrawArc(center, pr, -Mathf.Pi / 2f, end, 96, new Color(tone.Lerp(Colors.White, 0.25f), alpha), pw, true);
+			Diamond(c, center + new Vector2(Mathf.Cos(end), Mathf.Sin(end)) * pr, pw * 0.75f, new Color(1, 1, 1, alpha));
+		}
+
+		// Time left: a ring closing in
+		c.DrawArc(center, maxR * Math.Max(0.08f, timeLeft), 0, Mathf.Tau, 96, new Color(1, 1, 1, 0.5f * alpha), Math.Max(1.5f, 2.5f * u), true);
+
+		// Centre hub turning with the spin
+		GradientDisc(c, center, maxR * 0.2f, tone.Lerp(Colors.White, 0.3f), tone.Darkened(0.35f), alpha);
+		for (int k = 0; k < 3; k++)
+		{
+			float a = spin + Mathf.Tau * k / 3f;
+			Diamond(c, center + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * maxR * 0.29f, 7 * u, new Color(1, 1, 1, 0.85f * alpha));
+		}
+
+		int fs = Math.Max(12, (int)(30 * u));
+		string label = now < o.StartTime ? "SPIN!" : clear ? "CLEAR!" : $"{Math.Min(o.Spin.TotalRotation / 360f, o.SpinsRequired):0.0} / {o.SpinsRequired}";
+		CentredText(c, NumberFont, center + new Vector2(0, maxR * 0.42f), label, fs, new Color(clear ? Cleared : Colors.White, alpha));
+		int bonus = Math.Max(0, o.CompletedSpins - o.SpinsRequiredForBonus);
+		if (bonus > 0) CentredText(c, NumberFont, center - new Vector2(0, maxR * 0.42f), $"+{bonus * 1000}", fs, new Color(1, 1, 1, alpha));
+	}
+
+	/// <summary>osu! skin spinners: old style (spinner-background/circle/metre) or new style (spinner-bottom/top/middle).</summary>
+	private void DrawLegacySpinner(Control c, TapObject o, float now, float alpha, LegacySkin skin)
+	{
+		const float SpriteScale = 0.625f; // LegacySpinner.SPRITE_SCALE
+		var centre = ToScreen(SpinnerCenter);
+		float px = FieldScale * SpriteScale;
+		float progress = o.SpinProgress;
+		float rotation = Mathf.DegToRad(o.Spin.TotalRotation);
+		float timeProgress = Mathf.Clamp((float)((now - o.StartTime) / Math.Max(1, o.Duration)), 0, 1);
+
+		if (skin.GetTexture("spinner-background") != null)
+		{
+			DrawTex(c, skin.GetTexture("spinner-background"), centre, px, new Color(skin.SpinnerBackground ?? Color.Color8(100, 100, 100), alpha));
+			var metre = skin.GetTexture("spinner-metre");
+			if (metre != null)
+			{
+				// The metre fills up from the bottom in 10 bars.
+				float bars = Mathf.Floor(progress * 10f) / 10f;
+				var size = metre.Size * px;
+				var texSize = metre.Texture.GetSize();
+				var src = new Rect2(0, texSize.Y * (1 - bars), texSize.X, texSize.Y * bars);
+				var dst = new Rect2(centre.X - size.X / 2f, centre.Y - size.Y / 2f + size.Y * (1 - bars), size.X, size.Y * bars);
+				if (bars > 0) c.DrawTextureRectRegion(metre.Texture, dst, src, new Color(1, 1, 1, alpha));
+			}
+			DrawTex(c, skin.GetTexture("spinner-circle"), centre, px, new Color(1, 1, 1, alpha), rotation);
+		}
+		else
+		{
+			float s = px * (0.8f + 0.2f * (1f - (1f - progress) * (1f - progress)));
+			var glow = skin.GetTexture("spinner-glow");
+			if (glow != null) DrawTex(c, glow, centre, s, new Color(Color.Color8(3, 151, 255), alpha * progress * 0.8f));
+			DrawTex(c, skin.GetTexture("spinner-bottom"), centre, s, new Color(1, 1, 1, alpha), rotation / 3f);
+			DrawTex(c, skin.GetTexture("spinner-top"), centre, s, new Color(1, 1, 1, alpha), rotation);
+			DrawTex(c, skin.GetTexture("spinner-middle2"), centre, s, new Color(1, 1, 1, alpha));
+			var middle = new Color(1, 1 - timeProgress, 1 - timeProgress, alpha); // white to red over the spinner
+			DrawTex(c, skin.GetTexture("spinner-middle"), centre, s, middle);
+		}
+
+		var approach = skin.GetTexture("spinner-approachcircle");
+		if (approach != null && now >= o.StartTime)
+			DrawTex(c, approach, centre, px * Mathf.Lerp(1.86f, 0.1f, timeProgress), new Color(1, 1, 1, alpha));
+		if (now < o.StartTime + 400)
+			DrawTex(c, skin.GetTexture("spinner-spin"), centre + new Vector2(0, 120 * FieldScale * SpriteScale * 1.6f), px, new Color(1, 1, 1, alpha));
+		if (o.SpinCompletedAt is double done && now - done < 1000)
+		{
+			float t = (float)((now - done) / 240.0);
+			float cs = t < 1 ? Mathf.Lerp(2f, 0.8f, t) : Mathf.Lerp(0.8f, 1f, Mathf.Clamp((float)((now - done - 240) / 160.0), 0, 1));
+			DrawTex(c, skin.GetTexture("spinner-clear"), centre - new Vector2(0, 110 * FieldScale * SpriteScale * 1.6f), px * cs, new Color(1, 1, 1, alpha));
+		}
 	}
 
 	// ───────────────────────────── Misc (mirrors the other cores) ─────────────────────────────
 
 	private void ShowPauseMenu()
 	{
+		Cursor.CursorVisible = true;
 		PauseMenu = GD.Load<PackedScene>("res://Panels/Screens/PauseMenu.tscn").Instantiate().GetNode<Control>(".");
 		GetTree().Root.AddChild(PauseMenu);
 	}

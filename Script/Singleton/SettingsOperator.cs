@@ -971,6 +971,7 @@ public partial class SettingsOperator : Node
         if (Bench) GetTree().Root.CallDeferred(Node.MethodName.AddChild, new Benchmark());
         if (ReplaySelfTest.Enabled) GetTree().Root.CallDeferred(Node.MethodName.AddChild, new ReplaySelfTest());
         if (VisualsSelfTest.Enabled) GetTree().Root.CallDeferred(Node.MethodName.AddChild, new VisualsSelfTest());
+        if (ModeSelfTest.Enabled) GetTree().Root.CallDeferred(Node.MethodName.AddChild, new ModeSelfTest());
         Configurationbk = new Dictionary<string, object>(Configuration);
         ParseBackgroundDefault();
         GD.Print("Please wait...");
