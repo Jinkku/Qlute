@@ -28,6 +28,8 @@ public class ReplayInfo
     /// </summary>
     public float Multiplier { get; set; }
     public string Filepath { get; set; }
+    /// <summary>Game mode it was played in ("#Mode"; replays from before it are Mania).</summary>
+    public int Mode { get; set; }
 }
 /// <summary>
 /// This is for Gameplay, ReplayInfo class and ReplayLegend are two different things!
@@ -35,8 +37,15 @@ public class ReplayInfo
 /// </summary>
 public class ReplayLegend
 {
+    /// <summary>Mania: the frame time (ms) the press was judged on.</summary>
     public int Time;
+    /// <summary>Mania: the column. Taiko / Tap!: a <see cref="Replay"/> input code (key down, key up, judge tick, release all).</summary>
     public int NoteTap;
+    /// <summary>Taiko / Tap!: the exact song time (ms) of the input, as the play used it.</summary>
+    public float T;
+    /// <summary>Tap!: cursor position (osu! units) at the input.</summary>
+    public float X, Y;
+    public bool HasPos;
 }
 public static class Replay
 {
@@ -65,7 +74,8 @@ public static class Replay
     public static List<LeaderboardEntry> Search(int ID)
     {
         List<LeaderboardEntry> List = new List<LeaderboardEntry>();
-        var selectedBeatmaps = Replays.Where(b => b.BeatmapID == ID).ToList();
+        int mode = SettingsOperator.GetSelectedGameMode(); // only scores of the mode picked in song select
+        var selectedBeatmaps = Replays.Where(b => b.BeatmapID == ID && b.Mode == mode).ToList();
 		selectedBeatmaps = selectedBeatmaps.OrderByDescending(entry => entry.Score).ToList();
         foreach (ReplayInfo Entry in selectedBeatmaps)
         {
@@ -161,6 +171,10 @@ public static class Replay
                         {
                             Replayman.Points = Num.Double(data.Replace("#Points: ", ""), commaFallback: true);
                         }
+                        else if (data.StartsWith("#Mode: "))
+                        {
+                            Replayman.Mode = int.TryParse(data["#Mode: ".Length..].Trim(), out var mode) ? mode : 0;
+                        }
                         else if (data.StartsWith("#Multiplier: "))
                         {
                             Replayman.Multiplier = Num.Float(data.Replace("#Multiplier: ", ""), 1, commaFallback: true); // replays from comma-decimal PCs say "1,5"
@@ -196,6 +210,20 @@ public static class Replay
     public static bool WatchLegacyRandom { get; private set; }
     /// <summary>Header line new replays carry: Random shuffles whole columns (Gameplay.ShuffledColumns).</summary>
     public const string RandomColumnsLine = "#Random: columns";
+    /// <summary>Game mode of the replay being watched ("#Mode"), or null if it doesn't say (then it's a Mania replay).</summary>
+    public static int? WatchMode { get; private set; }
+
+    // Taiko / Tap! input codes ("time,code[,x,y]" lines, time = exact song ms).
+    /// <summary>Key k went up: code ReleaseBase + k (key down is k itself).</summary>
+    public const int ReleaseBase = 100;
+    /// <summary>The per-frame judging ran at this time (and changed something, or Tap!'s cursor moved).</summary>
+    public const int Tick = -1;
+    /// <summary>Every key was let go at once (the pause menu closed while keys were down).</summary>
+    public const int ReleaseAll = -2;
+    /// <summary>Tap!: where the cursor was on a frame that judged nothing (for drawing it; saved rounded, judging never reads it).</summary>
+    public const int CursorSample = -3;
+    /// <summary>The replay being watched has judge ticks: play it back exactly (otherwise it's presses only, like Auto's).</summary>
+    public static bool HasTicks => ReplayCache.Any(e => e.NoteTap == Tick);
 
     /// <summary>Watching a replay that has a seed (its Random columns must match the recording).</summary>
     public static bool Watching(out int seed)
@@ -208,6 +236,7 @@ public static class Replay
     {
         ReplayCache.Clear();
         WatchSeed = null;
+        WatchMode = null;
         WatchLegacyRandom = false;
         GD.Print("[Qlute] Resetting Replay cache...");
         FilePath = $"{SettingsOperator.replaydir}/[{CleanName(ApiOperator.Username)}] [{CleanName(SettingsOperator.SessionConfig.BeatmapMapper)}] {CleanName(SettingsOperator.SessionConfig.BeatmapArtist)} - {CleanName(SettingsOperator.SessionConfig.BeatmapTitle)} [{CleanName(SettingsOperator.SessionConfig.BeatmapDifficultyName)}]-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qrf";
@@ -225,6 +254,18 @@ public static class Replay
             NoteTap = NoteTap
         });
     }
+    /// <summary>A Taiko / Tap! input at its exact song time (see the codes above).</summary>
+    public static void AddInput(float time, int code)
+    {
+        ReplayCache.Add(new ReplayLegend { Time = (int)Math.Floor(time), NoteTap = code, T = time });
+    }
+    /// <summary>A Tap! input with the cursor position it used.</summary>
+    public static void AddInput(float time, int code, Vector2 pos)
+    {
+        ReplayCache.Add(new ReplayLegend { Time = (int)Math.Floor(time), NoteTap = code, T = time, X = pos.X, Y = pos.Y, HasPos = true });
+    }
+    private static string F(float v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>
     /// Saves the replay file to it's desired path.
     /// </summary>
@@ -253,9 +294,22 @@ public static class Replay
                 sb.Append($"#Seed: {Gameplay.seed}\n");
                 if (ModsOperator.Mods["random"]) sb.Append(RandomColumnsLine).Append('\n');
                 sb.Append($"#Multiplier: {Num.Str(AudioPlayer.Instance.PitchScale)}\n");
+                int mode = SettingsOperator.SessionConfig.GameMode;
+                sb.Append($"#Mode: {mode}\n");
+                bool precise = mode is 1 or 3; // Taiko / Tap!: exact times (round-trip floats) so the replay judges the same
                 foreach (ReplayLegend entry in ReplayCache)
                 {
-                    sb.Append(entry.Time).Append(',').Append(entry.NoteTap).Append('\n');
+                    if (!precise) { sb.Append(entry.Time).Append(',').Append(entry.NoteTap).Append('\n'); continue; }
+                    if (entry.NoteTap == CursorSample)
+                    {
+                        var inv = System.Globalization.CultureInfo.InvariantCulture;
+                        sb.Append((int)Math.Floor(entry.T)).Append(',').Append(CursorSample).Append(',')
+                            .Append(entry.X.ToString("0.#", inv)).Append(',').Append(entry.Y.ToString("0.#", inv)).Append('\n');
+                        continue;
+                    }
+                    sb.Append(F(entry.T)).Append(',').Append(entry.NoteTap);
+                    if (entry.HasPos) sb.Append(',').Append(F(entry.X)).Append(',').Append(F(entry.Y));
+                    sb.Append('\n');
                 }
                 FileCache = sb.ToString();
 
@@ -289,13 +343,25 @@ public static class Replay
             try
             {
                 if (entry.StartsWith("#Seed: ") && int.TryParse(entry["#Seed: ".Length..].Trim(), out var seed)) WatchSeed = seed;
+                else if (entry.StartsWith("#Mode: ") && int.TryParse(entry["#Mode: ".Length..].Trim(), out var mode)) WatchMode = mode;
                 else if (entry.TrimEnd('\r') == RandomColumnsLine) columns = true;
                 else if (!entry.StartsWith('#'))
                 {
                     var note = entry.Split(',');
-                    int time = int.Parse(note[0].Trim());
                     int noteTap = int.Parse(note[1].Trim());
-                    AddReplay(time, noteTap);
+                    if (WatchMode is 1 or 3)
+                    {
+                        float t = float.Parse(note[0].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+                        if (note.Length >= 4)
+                            AddInput(t, noteTap, new Vector2(float.Parse(note[2].Trim(), System.Globalization.CultureInfo.InvariantCulture),
+                                float.Parse(note[3].Trim(), System.Globalization.CultureInfo.InvariantCulture)));
+                        else AddInput(t, noteTap);
+                    }
+                    else
+                    {
+                        int time = int.Parse(note[0].Trim());
+                        AddReplay(time, noteTap);
+                    }
                 }
             }
             catch (Exception x)
@@ -304,6 +370,8 @@ public static class Replay
             }
         }
         WatchLegacyRandom = !columns;
+        // Watch it in the mode it was played in (older replays don't say: those are Mania).
+        SettingsOperator.SessionConfig.GameMode = WatchMode ?? 0;
         GD.Print("[Qlute] Completed Successfully!");
         SettingsOperator.SpectatorMode = true;
 	}

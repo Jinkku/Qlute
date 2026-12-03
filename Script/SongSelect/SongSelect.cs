@@ -649,6 +649,7 @@ public partial class SongSelect : Control
 			if (!first)
 			{
 				ApplyFilters();
+				if (SettingsOperator.LeaderboardType == 0) ApiOperator.ReloadLeaderboard(SettingsOperator.SessionConfig.BeatmapID); // local scores are per mode
 			}
 		}
 
@@ -825,6 +826,7 @@ private void _Mods_show()
 			return;
 		}
 		Sample.PlaySample("res://SelectableSkins/Slia/Sounds/play.wav");
+		SettingsOperator.SessionConfig.GameMode = playMode; // watching a replay switches to its mode: play in the picked one
 
 		AnimationScene(1);
 		
