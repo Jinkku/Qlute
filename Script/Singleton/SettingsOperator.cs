@@ -150,6 +150,7 @@ public partial class SettingsOperator : Node
         { "lastbeatmap", "" },      // .osu path of the last selected map, selected again on the next launch
         { "songfilter", "" },       // song select sort + filters (SongFilter, JSON)
         { "pauseonfocusloss", true }, // pause a solo play when the window loses focus (FocusPause)
+        { "missflash", true },     // the screen flashes red on a miss (Gameplay.MissFlash)
     };
     public Dictionary<string, object> Configurationbk { get; set; }
 

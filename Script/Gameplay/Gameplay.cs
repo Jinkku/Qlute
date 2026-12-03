@@ -22,6 +22,9 @@ public class KeyL
 public partial class Gameplay : Control
 {
 	public static Gameplay Instance;
+	/// <summary>Setting: the screen flashes red on a miss (all modes).</summary>
+	public const string MissFlashKey = "missflash";
+	public static bool MissFlash => Check.CheckBoolValue(SettingsOperator.GetSetting(MissFlashKey)?.ToString() ?? "true");
 	private string oldtitle = "";
 	private SettingsOperator SettingsOperator { get; set; }
 	private int BadCombo { get; set; }
@@ -520,12 +523,15 @@ public partial class Gameplay : Control
 	    ComboAnimation();
 	    HealthBar.Damage(5 * BadCombo);
 	    if (_seeking) { Note.hit = true; return; }
-	    if (HurtAnimation != null && HurtAnimation.IsRunning()) HurtAnimation.Stop();
-	    if (GetTree().CurrentScene is CanvasItem canvasScene) canvasScene.Modulate = new Color(1f, 0.5f, 0.5f, 1f);
-	    HurtAnimation = CreateTween();
-	    HurtAnimation.TweenProperty(GetTree().CurrentScene, "modulate", new Color(1f, 1f, 1f, 1f), 0.5f)
-		    .SetTrans(Tween.TransitionType.Cubic)
-		    .SetEase(Tween.EaseType.Out);
+	    if (Gameplay.MissFlash)
+	    {
+		    if (HurtAnimation != null && HurtAnimation.IsRunning()) HurtAnimation.Stop();
+		    if (GetTree().CurrentScene is CanvasItem canvasScene) canvasScene.Modulate = new Color(1f, 0.5f, 0.5f, 1f);
+		    HurtAnimation = CreateTween();
+		    HurtAnimation.TweenProperty(GetTree().CurrentScene, "modulate", new Color(1f, 1f, 1f, 1f), 0.5f)
+			    .SetTrans(Tween.TransitionType.Cubic)
+			    .SetEase(Tween.EaseType.Out);
+	    }
 	    Note.hit = true;
 	    if (LanNetwork.InMatch) LanNetwork.Instance.SpecJudge(i, 3, gametime);
     }
