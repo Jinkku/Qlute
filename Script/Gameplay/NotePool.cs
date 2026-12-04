@@ -23,8 +23,9 @@ public partial class NotePool : Control
 		if (blackOut)
 			return; // every note would be fully transparent, so skip the whole loop
 
-		float hitPoint   = Gameplay.HitPoint;
-		float songMs     = Gameplay.gametime;
+		// a note's bottom edge reaches the judgement line (bottom of the receptors) when it's dead on
+		float lineY      = Gameplay.JudgeLineY;
+		float songMs     = Gameplay.gametime - Gameplay.JudgeCentreMs;
 		float pxPerMs    = Gameplay.ScrollPxPerMs; // the player's scroll speed
 		const float k    = UiScale.Factor;       // skin note images are sized for the old 1280x720 layout
 		float fieldX     = Gameplay.PlayFieldPOS.X;
@@ -51,7 +52,7 @@ public partial class NotePool : Control
 			int part = note.NotePart;
 			if ((uint)part >= (uint)laneCount) continue;   // catches -1 and out of range in one compare
 
-			float y = hitPoint + (note.timing + songMs) * pxPerMs;
+			float y = lineY + (note.timing + songMs) * pxPerMs - backH; // top of the note (Gameplay.NoteBottomY - height)
 
 			// Cull notes that are off-screen (notes are in time order: the rest are higher still)
 			if (y + backH < 0) break;

@@ -46,8 +46,19 @@ public partial class Gameplay : Control
 	/// judging and the old-unit checks keep using <see cref="PxPerMs"/>.
 	/// </summary>
 	public float ScrollPxPerMs => HitPoint / ScrollSpeed.TimeRange;
-	/// <summary>Screen Y of a note's top: the hit line plus how far away it is in time.</summary>
-	public float NoteY(int timing) => HitPoint + (timing + gametime) * ScrollPxPerMs;
+	/// <summary>
+	/// Song time (ms, relative to the note) at the centre of the hit windows: JudgeDiff's windows are centred on
+	/// x = 5 with x = diff + nodeSize, so a press this early is dead on (Auto presses 50 ms early).
+	/// </summary>
+	public int JudgeCentreMs => 5 - nodeSize;
+	private Control _guard;
+	/// <summary>Y of the judgement line in the playfield: the bottom of the receptors (top of Playfield/Guard).</summary>
+	public float JudgeLineY => _guard != null ? _guard.Position.Y : HitPoint;
+	/// <summary>
+	/// Y of a note's BOTTOM edge: it sits on the judgement line at the centre of the hit windows, at every scroll
+	/// speed (drawing only; judging is unchanged).
+	/// </summary>
+	public float NoteBottomY(int timing) => JudgeLineY + (timing + gametime - JudgeCentreMs) * ScrollPxPerMs;
 	private Tween MainScreenAnimation { get; set; }
 	public List<KeyL> Keys = new List<KeyL>();
 	public int JudgeResult = -1;
@@ -322,6 +333,7 @@ public partial class Gameplay : Control
 		HealthBar.Reset();
 		//PlayfieldNode = GetNode<Control>("Playfield");
 		Chart = GetNode<HBoxContainer>("Playfield/ChartSections");
+		_guard = GetNode<Control>("Playfield/Guard");
 		hittext = GD.Load<PackedScene>("res://Panels/GameplayElements/Static/hittext.tscn").Instantiate().GetNode<TextureRect>(".");
 		hittextinit = true;
 		hittext.Modulate = new Color(1f, 1f, 1f, 0f);

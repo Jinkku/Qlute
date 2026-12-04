@@ -13,6 +13,7 @@ public partial class LanPlayfieldView : Control
 	private const float FieldWidth = LaneWidth * 4;
 	private const float HitFromBottom = 150f; // Gameplay.HitPoint = playfield height - 150
 	private const double JudgeShowMs = 500;
+	private const int JudgeCentreMs = 5 - 54; // Gameplay.JudgeCentreMs (5 - nodeSize): a press this early is dead on
 	private const double LaneFadeMs = 500;
 
 	// Taiko road (virtual units; 1 px = 1 ms like the player's screen).
@@ -94,7 +95,7 @@ public partial class LanPlayfieldView : Control
 		}
 		DrawRect(new Rect2(0, hitY - 2, FieldWidth, 4), new Color(1, 1, 1, 0.8f));
 
-		// Notes: y = songTime - noteTime + HitPoint (top of the note), same as NotePool. Black-out is shown
+		// Notes: the bottom edge is on the hit line at the centre of the hit windows (Gameplay.JudgeCentreMs), same as NotePool. Black-out is shown
 		// anyway so the spectator can still follow the play.
 		var back = Skin.Element.NoteBack;
 		var fore = Skin.Element.NoteFore;
@@ -104,7 +105,7 @@ public partial class LanPlayfieldView : Control
 			for (int i = 0; i < f.Times.Length; i++)
 			{
 				if (f.Judged[i]) continue;
-				float y = (float)(now - f.Times[i]) + hitY; // exactly NotePool's position, so it matches the player's screen
+				float y = (float)(now - f.Times[i] - JudgeCentreMs) + hitY - noteH; // top; like NotePool, so it matches the player's screen
 				if (y > h + 50) continue;         // already past (missed notes get judged soon)
 				if (y + noteH < -50) continue;
 				int lane = f.Lanes[i];
