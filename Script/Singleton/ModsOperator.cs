@@ -16,6 +16,27 @@ public partial class ModsOperator : Node
 		HtCustom.Speed = HtCustom.HTSpeed;
 		Refresh();
 	}
+	// The player's own mods while a leaderboard score (which shows / replays with its own mods) is open.
+	private static (Dictionary<string, bool> mods, float dt, float ht, float pitch)? _stashed;
+
+	/// <summary>Remembers the selected mods and speed (once: a stash that's already there is kept).</summary>
+	public static void StashMods()
+	{
+		_stashed ??= (new Dictionary<string, bool>(Mods), DtCustom.Speed, HtCustom.Speed, AudioPlayer.Instance.PitchScale);
+	}
+
+	/// <summary>Puts back the mods and speed from <see cref="StashMods"/>, if any.</summary>
+	public static void RestoreStashedMods()
+	{
+		if (_stashed is not { } s) return;
+		_stashed = null;
+		foreach (var (key, on) in s.mods) Mods[key] = on;
+		DtCustom.Speed = s.dt;
+		HtCustom.Speed = s.ht;
+		AudioPlayer.Instance.PitchScale = s.pitch; // not Refresh(): that would drop a custom DT / HT speed
+		GetModAlias();
+	}
+
 	public static void Refresh()
 	{
 		if (Mods["ht"])
