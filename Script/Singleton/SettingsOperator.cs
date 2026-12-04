@@ -414,8 +414,7 @@ public partial class SettingsOperator : Node
     /// <summary>Level 1..100 from the map's NoMod SS pp (Lv 1 &lt;= 5.5pp, Lv 100 &gt;= 1650pp), the same scale in every mode.</summary>
     public static float GetLevelRating(float pp) => Game.PerformanceCalculator.LevelFromPp(pp);
     /// <summary>
-    /// Level of the selected map with the selected mods (still 1..100). Mod pp factors are exact;
-    /// the rate (DT/HT) is estimated as pp x rate^2.8 here, the exact value is computed in gameplay.
+    /// Level of the selected map with the selected mods and speed (still 1..100), from <see cref="GetMaxPpWithMods"/>.
     /// </summary>
     public static int GetLevelWithMods() => Game.PerformanceCalculator.LevelFromPp(GetMaxPpWithMods());
 
@@ -436,23 +435,35 @@ public partial class SettingsOperator : Node
         int mode = GetSelectedGameMode();
         var key = (SessionConfig.SongID, mode, alias, rate);
         if (key == _maxPpKey) return _maxPpValue;
-        var beatmap = Beatmaps[SessionConfig.SongID];
+        _maxPpValue = MaxPpWithMods(Beatmaps[SessionConfig.SongID], mode, alias, rate, cacheChart: true);
+        _maxPpKey = key;
+        return _maxPpValue;
+    }
+
+    /// <summary>
+    /// SS pp of <paramref name="beatmap"/> in <paramref name="mode"/> with mods <paramref name="alias"/> at <paramref name="rate"/>.
+    /// Safe off the main thread with <paramref name="cacheChart"/> false (the Taiko / Tap! chart is then parsed and dropped).
+    /// </summary>
+    public static double MaxPpWithMods(BeatmapLegend beatmap, int mode, string alias, double rate, bool cacheChart)
+    {
         if (mode is 1 or 3)
         {
-            var chart = ChartFor(beatmap, mode);
-            _maxPpValue = chart != null
+            var chart = cacheChart ? ChartFor(beatmap, mode) : ParseChart(beatmap, mode);
+            return chart != null
                 ? Game.HitObjectPerformance.MaxPerformance(chart, rate, alias)
                 : beatmap.PpFor(mode) * Game.PerformanceCalculator.PpMultiplier(alias);
         }
-        else
-        {
-            var notes = beatmap.RatedNotes;
-            _maxPpValue = notes.Count > 0
-                ? Game.PerformanceCalculator.MaxPerformance(Game.PerformanceCalculator.StarRating(notes, rate), notes.Count, alias)
-                : beatmap.pp * Game.PerformanceCalculator.PpMultiplier(alias);
-        }
-        _maxPpKey = key;
-        return _maxPpValue;
+        var notes = beatmap.RatedNotes;
+        return notes.Count > 0
+            ? Game.PerformanceCalculator.MaxPerformance(Game.PerformanceCalculator.StarRating(notes, rate), notes.Count, alias)
+            : beatmap.pp * Game.PerformanceCalculator.PpMultiplier(alias);
+    }
+
+    private static Game.HitObjectPerformance.Chart ParseChart(BeatmapLegend beatmap, int mode)
+    {
+        if (string.IsNullOrEmpty(beatmap.Rawurl)) return null;
+        try { return Game.HitObjectPerformance.FromLines(System.IO.File.ReadAllText(beatmap.Rawurl).Split('\n'), mode); }
+        catch (Exception e) { GD.PrintErr($"[Qlute] Couldn't rate {beatmap.Rawurl}: {e.Message}"); return null; }
     }
 
     /// <summary>The map as Taiko / Tap! plays it, for its pp at other speeds (the last one is kept).</summary>
@@ -460,8 +471,7 @@ public partial class SettingsOperator : Node
     {
         if (string.IsNullOrEmpty(beatmap.Rawurl)) return null;
         if (_chartKey == (beatmap.Rawurl, mode)) return _chart;
-        try { _chart = Game.HitObjectPerformance.FromLines(System.IO.File.ReadAllText(beatmap.Rawurl).Split('\n'), mode); }
-        catch (Exception e) { GD.PrintErr($"[Qlute] Couldn't rate {beatmap.Rawurl}: {e.Message}"); _chart = null; }
+        _chart = ParseChart(beatmap, mode);
         _chartKey = (beatmap.Rawurl, mode);
         return _chart;
     }

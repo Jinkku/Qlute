@@ -32,6 +32,7 @@ public partial class DifficultyCard : CarouselCard
 	private LevelMeter _meter;
 	private bool? _wasSelected;
 	private int _bound = -1;
+	private string _boundLevels;
 
 	protected override void Setup()
 	{
@@ -48,11 +49,14 @@ public partial class DifficultyCard : CarouselCard
 
 	public void Bind(int songId, bool selected)
 	{
-		if (_bound == songId && _wasSelected == selected) return;
+		string levels = ModdedLevels.Stamp; // mods / speed / mode, or a modded level that just got worked out
+		if (_bound == songId && _wasSelected == selected && _boundLevels == levels) return;
 		_bound = SongId = songId;
 		_wasSelected = selected;
+		_boundLevels = levels;
 		var b = SettingsOperator.Beatmaps[songId];
-		var level = (int)Math.Clamp(b.Levelrating, 0, 99);
+		float rating = ModdedLevels.Get(songId); // with the selected mods, like the top-left info
+		var level = (int)Math.Clamp(rating, 0, 99);
 		var c = SettingsOperator.ReturnLevelColour(level);
 		_tab.Color = c;
 		_modeIcon.SelfModulate = TextOn(c, TextLight, TextDark); // white outline icon: light or dark, whichever reads on the tab
@@ -66,8 +70,8 @@ public partial class DifficultyCard : CarouselCard
 			_badge.AddThemeStyleboxOverride("panel", copy);
 		}
 		_badgeText.AddThemeColorOverride("font_color", TextOn(c, TextLight, TextDark));
-		_badgeText.Text = $"Lv {b.Levelrating:0}";
-		_meter.Set(b.Levelrating, c);
+		_badgeText.Text = $"Lv {rating:0}";
+		_meter.Set(rating, c);
 
 		// selected: a stronger tint and a wider tab (no outline: it didn't sit well on a card that runs off-screen)
 		Color Bg(bool hover) => BaseColor.Lerp(c, selected ? (hover ? SelectedHoverTint : SelectedTint) : (hover ? HoverTint : Tint)) with { A = Opacity };

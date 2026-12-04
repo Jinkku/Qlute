@@ -135,10 +135,19 @@ public partial class SongCarousel : Control
 
 	// ------------------------------------------------------------------ frame
 
+	private string _levelsStamp;
+
 	public override void _Process(double delta)
 	{
 		int current = SettingsOperator.SessionConfig.SongID;
 		if (current != _selected && _groupOf.ContainsKey(current)) Follow(current);
+		// mods / speed changed (or a modded level came in): difficulty rows show levels with the mods
+		string levels = ModdedLevels.Stamp;
+		if (levels != _levelsStamp)
+		{
+			_levelsStamp = levels;
+			foreach (var r in _rows) if (!r.IsSet && _live.TryGetValue(Key(r), out var c)) Bind(c, r);
+		}
 
 		if (_rightHeld && !Input.IsMouseButtonPressed(MouseButton.Right)) _rightHeld = _rightDragging = false; // release missed (focus lost)
 		_scroll = Mathf.Lerp(_scroll, _target, 1f - Mathf.Exp(-(float)delta * (_rightDragging ? 18f : 9f)));
