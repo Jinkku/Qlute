@@ -426,6 +426,7 @@ public partial class ResultScreenv2 : Control
 		{
 			SettingsOperator.OldRank = SettingsOperator.Rank;
 			ModsOperator.RestoreStashedMods(); // came from a leaderboard score: back to your own mods
+			Replay.OpenedEntry = null;
 			if (LanNetwork.ShowingMatchResults && LanNetwork.Instance != null)
 			{
 				LanNetwork.ShowingMatchResults = false;

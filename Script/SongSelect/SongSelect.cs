@@ -255,6 +255,7 @@ public partial class SongSelect : Control
 	public override void _Ready()
 	{
 		ModsOperator.RestoreStashedMods(); // a leaderboard score's replay was left without going through its results
+		Replay.OpenedEntry = null;
 		PrepareMainComponents(); // Prepares Song Select v2 components.
 		AnimationScene(0); // Makes all elements invisible when ready to start.
 		SettingsOperator.loopaudio = true;

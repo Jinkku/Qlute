@@ -53,8 +53,14 @@ public partial class LeaderboardPanel : PanelContainer
 		Scroll = GetNode<ScrollContainer>("S");
 		var ranknum = 1;
 		var id = 0;
+		// Watching a replay: its player is the live entry, so their saved copy of this score isn't listed twice.
+		string watched = Watched();
+		var watchedEntry = watched == null ? null
+			: ApiOperator.LeaderboardList.FirstOrDefault(e => Replay.OpenedEntry is { } o && e.username == o.username && e.time == o.time && e.username == watched)
+			  ?? ApiOperator.LeaderboardList.FirstOrDefault(e => e.username == watched && Replay.WatchScore is { } s && e.score == s);
 		foreach (var entry in ApiOperator.LeaderboardList)
 		{
+			if (ReferenceEquals(entry, watchedEntry)) { id++; continue; }
 			var leaderboardEntry = GD.Load<PackedScene>("res://Panels/GameplayElements/Static/Leaderboard.tscn").Instantiate().GetNode<PanelContainer>(".");
 			Size = new Vector2(leaderboardEntry.Size.X, Size.Y);
 			leaderboardEntry.SetMeta("username", entry.username);
@@ -80,7 +86,7 @@ public partial class LeaderboardPanel : PanelContainer
 			id++;
 		}
 		var playerEntry = GD.Load<PackedScene>("res://Panels/GameplayElements/Static/Leaderboard.tscn").Instantiate().GetNode<PanelContainer>(".");
-		User = ApiOperator.Username;
+		User = watched ?? ApiOperator.Username;
 		if (ModsOperator.Mods["auto"]) User = "Qlutina";
 		playerEntry.SetMeta("rank", ranknum);
 		playerEntry.SetMeta("username", User);
@@ -102,9 +108,14 @@ public partial class LeaderboardPanel : PanelContainer
 			Modulate = new Color(1f, 1f, 1f, 0f);
 		}
 		PlayerNode = playerEntry;
-		PlayerLeaderboardEntry = id;
+		PlayerLeaderboardEntry = LeaderboardEntries.Count - 1; // the player row (an entry may have been skipped above)
 		Count = ranknum;
 	}
+
+	/// <summary>The player of the replay being watched (not Auto's), or null when playing.</summary>
+	private static string Watched() =>
+		SettingsOperator.SpectatorMode && !ModsOperator.Mods["auto"] && !string.IsNullOrEmpty(Replay.WatchUsername)
+			? Replay.WatchUsername : null;
 
 	// Called every frame. 'delta' is the elapsed time since the previous frame.
 	private Vector2 Convert_Position(PanelContainer Node, int ID)

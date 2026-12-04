@@ -32,10 +32,13 @@ public partial class LeaderboardGameplay : PanelContainer
 			Username.Text = GetMeta("username").ToString();
 		}
 
-		if (HasMeta("playing") && (bool)GetMeta("playing") && HasMeta("username") &&
-		    GetMeta("username").ToString() == ApiOperator.Username)
+		if (HasMeta("playing") && (bool)GetMeta("playing") && HasMeta("username"))
 		{
-			Picture.Texture = ApiOperator.PictureData;
+			string name = GetMeta("username").ToString();
+			if (SettingsOperator.SpectatorMode && name != ApiOperator.Username)
+				_watchedPicture = name; // someone else's replay: their picture from the leaderboard, else the guest one
+			else if (name == ApiOperator.Username)
+				Picture.Texture = ApiOperator.PictureData;
 		}
 		refresh_info();
 	}
@@ -79,6 +82,7 @@ public partial class LeaderboardGameplay : PanelContainer
 			}
 		}
 	}
+	private string _watchedPicture;
 	private LeaderboardEntry info { get; set; }
 	private (int, int, float) _lastInfoStats;
 	private (int Score, int Combo, float Accuracy) _lastPlaying = (int.MinValue, int.MinValue, float.NaN);
@@ -94,7 +98,15 @@ public partial class LeaderboardGameplay : PanelContainer
 				_lastPlaying = cur;
 				Score.Text = cur.Score.ToString("N0");
 				Combo.Text = cur.Combo + "x";
-				Accuracy.Text = cur.Accuracy.ToString("P2");
+				Accuracy.Text = float.IsNaN(cur.Accuracy) ? "100.00%" : cur.Accuracy.ToString("P2"); // nothing judged yet
+			}
+			if (_watchedPicture != null)
+			{
+				Texture2D pic = null;
+				foreach (var e in ApiOperator.LeaderboardList)
+					if (e.username == _watchedPicture && e.ProfilePicture != null) { pic = e.ProfilePicture; break; }
+				pic ??= GuestPicture;
+				if (Picture.Texture != pic) Picture.Texture = pic;
 			}
 			refresh_rank();
 		}

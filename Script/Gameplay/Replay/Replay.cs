@@ -214,6 +214,16 @@ public static class Replay
     public static bool WatchLegacyJudge { get; private set; }
     /// <summary>Header line new replays carry: judged with the v2 mania rules (Gameplay.ProcessInputFrame).</summary>
     public const string JudgeLine = "#Judge: 2";
+    /// <summary>Who played the replay being watched ("#Username"), or null if it doesn't say.</summary>
+    public static string WatchUsername { get; private set; }
+    /// <summary>Score the replay being watched was saved with ("#Score"), to find its own leaderboard entry.</summary>
+    public static long? WatchScore { get; private set; }
+    /// <summary>
+    /// The leaderboard score whose results / replay are open (player + time; the list gets reloaded, so not the object).
+    /// Set by song select's leaderboard cards, cleared when its results are left. Online scores are re-scored by the
+    /// server, so their score can differ from the replay's "#Score": this is how the replay's own entry is found.
+    /// </summary>
+    public static (string username, long time)? OpenedEntry { get; set; }
     /// <summary>Game mode of the replay being watched ("#Mode"), or null if it doesn't say (then it's a Mania replay).</summary>
     public static int? WatchMode { get; private set; }
 
@@ -243,6 +253,8 @@ public static class Replay
         WatchMode = null;
         WatchLegacyRandom = false;
         WatchLegacyJudge = false;
+        WatchUsername = null;
+        WatchScore = null;
         GD.Print("[Qlute] Resetting Replay cache...");
         FilePath = $"{SettingsOperator.replaydir}/[{CleanName(ApiOperator.Username)}] [{CleanName(SettingsOperator.SessionConfig.BeatmapMapper)}] {CleanName(SettingsOperator.SessionConfig.BeatmapArtist)} - {CleanName(SettingsOperator.SessionConfig.BeatmapTitle)} [{CleanName(SettingsOperator.SessionConfig.BeatmapDifficultyName)}]-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qrf";
         if (!quiet) GD.Print($"[Qlute] Set file path to {FilePath}");
@@ -349,6 +361,8 @@ public static class Replay
             try
             {
                 if (entry.StartsWith("#Seed: ") && int.TryParse(entry["#Seed: ".Length..].Trim(), out var seed)) WatchSeed = seed;
+                else if (entry.StartsWith("#Username: ")) WatchUsername = entry["#Username: ".Length..].Trim();
+                else if (entry.StartsWith("#Score: ") && long.TryParse(entry["#Score: ".Length..].Trim(), out var savedScore)) WatchScore = savedScore;
                 else if (entry.StartsWith("#Mode: ") && int.TryParse(entry["#Mode: ".Length..].Trim(), out var mode)) WatchMode = mode;
                 else if (entry.TrimEnd('\r') == RandomColumnsLine) columns = true;
                 else if (entry.TrimEnd('\r') == JudgeLine) judge2 = true;
