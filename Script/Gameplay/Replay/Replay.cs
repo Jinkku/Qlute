@@ -210,6 +210,10 @@ public static class Replay
     public static bool WatchLegacyRandom { get; private set; }
     /// <summary>Header line new replays carry: Random shuffles whole columns (Gameplay.ShuffledColumns).</summary>
     public const string RandomColumnsLine = "#Random: columns";
+    /// <summary>The watched replay is from before the v2 mania judging (no "#Judge: 2" line): spam rule, late misses at 206 ms.</summary>
+    public static bool WatchLegacyJudge { get; private set; }
+    /// <summary>Header line new replays carry: judged with the v2 mania rules (Gameplay.ProcessInputFrame).</summary>
+    public const string JudgeLine = "#Judge: 2";
     /// <summary>Game mode of the replay being watched ("#Mode"), or null if it doesn't say (then it's a Mania replay).</summary>
     public static int? WatchMode { get; private set; }
 
@@ -238,6 +242,7 @@ public static class Replay
         WatchSeed = null;
         WatchMode = null;
         WatchLegacyRandom = false;
+        WatchLegacyJudge = false;
         GD.Print("[Qlute] Resetting Replay cache...");
         FilePath = $"{SettingsOperator.replaydir}/[{CleanName(ApiOperator.Username)}] [{CleanName(SettingsOperator.SessionConfig.BeatmapMapper)}] {CleanName(SettingsOperator.SessionConfig.BeatmapArtist)} - {CleanName(SettingsOperator.SessionConfig.BeatmapTitle)} [{CleanName(SettingsOperator.SessionConfig.BeatmapDifficultyName)}]-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qrf";
         if (!quiet) GD.Print($"[Qlute] Set file path to {FilePath}");
@@ -293,6 +298,7 @@ public static class Replay
                 sb.Append($"#Points: {Num.Str(SettingsOperator.Gameplaycfg.pp)}\n");
                 sb.Append($"#Seed: {Gameplay.seed}\n");
                 if (ModsOperator.Mods["random"]) sb.Append(RandomColumnsLine).Append('\n');
+                sb.Append(JudgeLine).Append('\n');
                 sb.Append($"#Multiplier: {Num.Str(AudioPlayer.Instance.PitchScale)}\n");
                 int mode = SettingsOperator.SessionConfig.GameMode;
                 sb.Append($"#Mode: {mode}\n");
@@ -337,7 +343,7 @@ public static class Replay
         GD.Print("[Qlute] Loading Replay...");
         using var file = Godot.FileAccess.Open(File, Godot.FileAccess.ModeFlags.Read);
         string[] cache = file.GetAsText().TrimEnd('\n').Split("\n");
-        bool columns = false;
+        bool columns = false, judge2 = false;
         foreach (string entry in cache)
         {
             try
@@ -345,6 +351,7 @@ public static class Replay
                 if (entry.StartsWith("#Seed: ") && int.TryParse(entry["#Seed: ".Length..].Trim(), out var seed)) WatchSeed = seed;
                 else if (entry.StartsWith("#Mode: ") && int.TryParse(entry["#Mode: ".Length..].Trim(), out var mode)) WatchMode = mode;
                 else if (entry.TrimEnd('\r') == RandomColumnsLine) columns = true;
+                else if (entry.TrimEnd('\r') == JudgeLine) judge2 = true;
                 else if (!entry.StartsWith('#'))
                 {
                     var note = entry.Split(',');
@@ -370,6 +377,7 @@ public static class Replay
             }
         }
         WatchLegacyRandom = !columns;
+        WatchLegacyJudge = !judge2;
         // Watch it in the mode it was played in (older replays don't say: those are Mania).
         SettingsOperator.SessionConfig.GameMode = WatchMode ?? 0;
         GD.Print("[Qlute] Completed Successfully!");

@@ -112,11 +112,21 @@ public partial class Gameplay : Control
 	// "t,col" means: the press of column `col` was processed on the frame at t.
 	// diff = t - noteTime (negative = early).
 
-	// Spam protection: minimum ms between accepted key presses per column
-	public const int SPAM_COOLDOWN_MS = 80; // 80ms-matches osu!mania's input buffer
+	// Two rule sets. Replays say which one they were played with ("#Judge: 2", Replay.JudgeLine);
+	// replays without that line are re-judged with the legacy rules so their scores don't change.
+	//  legacy: a press < SPAM_COOLDOWN_MS after the last one in its column is "spam" and misses the
+	//          column's next note; an unhit note misses MISS_LATE_MS late, even when it stopped being
+	//          hittable long before (its column's presses went to it until then: chains of misses).
+	//  v2:     no spam rule (fast jacks and chord-after-chord are fine), and a note misses as soon as
+	//          its late meh window ends (MissLateMs), so the column's next press goes to the next note.
+	public const int SPAM_COOLDOWN_MS = 80;
 	// An unhit note counts as a miss once it is this many ms late
 	// (= where the old on-screen check fired with the default playfield layout).
 	public const int MISS_LATE_MS = 206;
+	/// <summary>Judging the legacy way (a replay recorded before "#Judge: 2").</summary>
+	private bool LegacyJudge => SettingsOperator.SpectatorMode && Replay.WatchLegacyJudge;
+	/// <summary>Latest a note can be (ms after its time) and still be hit; later than this it's a miss.</summary>
+	private int MissLateMs => LegacyJudge ? MISS_LATE_MS : Math.Min(MISS_LATE_MS, SettingsOperator.MehJudge / 2 + 14 - nodeSize);
 	private long[] LastKeyPressTime = new long[4] { long.MinValue, long.MinValue, long.MinValue, long.MinValue };
 	// Presses that arrived in _Input since the last game tick, in order, with the song time (ms)
 	// at which each one arrived. They're judged at that time instead of the next frame's time.
@@ -552,21 +562,22 @@ public partial class Gameplay : Control
     }
 
     /// <summary>
-    /// Misses every unhit note that is more than MISS_LATE_MS late at time <paramref name="t"/>.
+    /// Misses every unhit note that is more than MissLateMs late at time <paramref name="t"/>.
     /// </summary>
     private void MissPass(int t)
     {
+	    int late = MissLateMs;
 	    for (int i = Math.Min(MaxNotes, NoteTick); i < Math.Min(MaxNotes, NoteTick + 256); i++)
 	    {
 		    var Note = Notes[i];
 		    // Note.timing is -noteTime.
-		    if (!Note.hit && Math.Min(t, SongEndMs) + Note.timing > MISS_LATE_MS) RegisterMiss(i);
+		    if (!Note.hit && Math.Min(t, SongEndMs) + Note.timing > late) RegisterMiss(i);
 	    }
     }
 
     /// <summary>
     /// One judgement frame at song time <paramref name="t"/> (ms) with the presses that
-    /// arrived for it, in order. Order: late misses, then each press (spam check / record),
+    /// arrived for it, in order. Order: late misses, then each press (record; legacy: spam check),
     /// then each accepted press hits the first unhit note in its column (note order).
     /// Mirrored exactly by the server's ppv2calc.py.
     /// </summary>
@@ -575,9 +586,11 @@ public partial class Gameplay : Control
 	    MissPass(t);
 	    if (presses.Count == 0) return;
 	    Span<bool> accepted = stackalloc bool[4];
+	    bool legacy = LegacyJudge;
 	    foreach (int col in presses)
 	    {
 		    if (!SettingsOperator.SpectatorMode) Replay.AddReplay(t, col);
+		    if (!legacy) { accepted[col] = true; continue; }
 		    long elapsed = (long)t - LastKeyPressTime[col];
 		    if (elapsed >= 0 && elapsed < SPAM_COOLDOWN_MS)
 		    {
@@ -698,6 +711,9 @@ private void _GameNoteTick(double delta)
 		int now = (int)Math.Floor(gametime);
 		if (!Finished)
 		{
+			// Replays: the recorded presses due by now, at their own times, before this frame's late
+			// misses at `now` (the other way round a note can miss just before a press that hit it).
+			CheckReplayKey(now);
 			// Each press is judged at its arrival time, clamped between the last judged frame and now so
 			// times only move forward (the replay / server re-play judge them in that same order).
 			int start = 0;
@@ -982,8 +998,7 @@ private void _GameNoteTick(double delta)
 			ScrollSpeed.PollKeys();
 			if (CanSeek && Input.IsActionJustPressed("ui_left")) SeekTo(gametime - SeekSkipMs); // replays: ← / → skip
 			else if (CanSeek && Input.IsActionJustPressed("ui_right")) SeekTo(gametime + SeekSkipMs);
-			if (!Finished) CheckReplayKey((int)Math.Floor(gametime));
-			_GameNoteTick(delta);
+			_GameNoteTick(delta); // replay presses are played in there (CheckReplayKey)
 			if (LanNetwork.InMatch) LanNetwork.Instance.SpecTime(gametime); // spectators follow this clock
 		}
 		catch (Exception e)
