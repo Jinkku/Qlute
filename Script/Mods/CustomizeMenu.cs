@@ -3,43 +3,30 @@ using System;
 
 public partial class CustomizeMenu : PanelContainer
 {
+	// Width of the customize side panel; the mod list gives up exactly this much room.
+	private const float PanelWidth = 500f;
 	private Tween _customizeTween;
-	private PanelContainer _modmenuPanel;
-	private int _customizePanelHeight = 0;
-	private int _modmenuPanelHeight = 0;
+	private Mods _modmenuPanel;
 	private bool _isCustomizing = false;
 	private ButtonFade customizebtn { get; set; }
-	// Called when the node enters the scene tree for the first time.
 	public override void _Ready()
 	{
-		_modmenuPanel = GetNode<PanelContainer>("../Mods");
+		_modmenuPanel = GetNode<Mods>("../Mods");
 		customizebtn = GetNode<ButtonFade>("../Title/Info/Customize");
-		_customizePanelHeight = (int)Position.Y;
-		_modmenuPanelHeight = (int)_modmenuPanel.Position.Y;
 	}
 	private void _customize()
 	{
 		_isCustomizing = !_isCustomizing;
-		if (_customizeTween != null)
-		{
-			_customizeTween.Kill();
-		}
+		_customizeTween?.Kill();
+		customizebtn.StringText = _isCustomizing ? "Close Customize" : "Customize";
+		// Animate the anchored offsets (not size/position): the panels always land on the same
+		// spot, however often it's toggled, and the mod grid can't push the list past the edge.
+		float slide = _isCustomizing ? -PanelWidth : 0f;
 		_customizeTween = CreateTween();
 		_customizeTween.SetParallel(true);
-		if (_isCustomizing)
-		{
-			customizebtn.StringText = "Close Customize";
-			// Move the mod menu panel down
-			_customizeTween.TweenProperty(_modmenuPanel, "size", new Vector2(_modmenuPanel.Size.X - 500, _modmenuPanel.Size.Y), 0.5f).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
-			_customizeTween.TweenProperty(this, "position", new Vector2(Position.X - 500, Position.Y), 0.5f).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
-		}
-		else
-		{
-			customizebtn.StringText = "Customize";
-			// Move the mod menu panel back to its original position
-			_customizeTween.TweenProperty(_modmenuPanel, "size", new Vector2(_modmenuPanel.Size.X + 500, _modmenuPanel.Size.Y), 0.5f).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
-			_customizeTween.TweenProperty(this, "position", new Vector2(Position.X + 500, Position.Y), 0.5f).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
-		}
-		_customizeTween.Play();
+		_customizeTween.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
+		_customizeTween.TweenProperty(_modmenuPanel, "offset_right", slide, 0.5f);
+		_customizeTween.TweenProperty(this, "offset_left", slide, 0.5f);
+		_customizeTween.TweenProperty(this, "offset_right", slide + PanelWidth, 0.5f);
 	}
 }
