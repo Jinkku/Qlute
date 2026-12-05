@@ -53,8 +53,11 @@ public partial class TapGameCore : Control
 	private bool Recording => !SettingsOperator.SpectatorMode && !Auto;
 	private float _lastTickTime = float.MinValue;
 	private Vector2 _lastTickPos = new(float.NaN, float.NaN);
-	/// <summary>How often the cursor is sampled for drawing replays while it moves (ms).</summary>
-	private const float CursorSampleMs = 16f;
+	/// <summary>
+	/// How often the cursor is sampled for drawing replays while it moves (ms). ~30 a second keeps an hour of Tap! well under
+	/// 1 MB; playback curves through the samples. Judging never reads these (judge ticks and presses carry exact positions).
+	/// </summary>
+	private const float CursorSampleMs = 33f;
 	private int BadCombo { get; set; }
 	private int FirstActive { get; set; }
 	private double LastEndTime { get; set; }
@@ -353,7 +356,11 @@ public partial class TapGameCore : Control
 		while (ReplayINT < cache.Count && cache[ReplayINT].T <= now)
 		{
 			var e = cache[ReplayINT++];
-			if (e.HasPos) last = e;
+			if (e.HasPos)
+			{
+				if (last != null || _replayCursorFrom != null) _replayCursorBefore = last ?? _replayCursorFrom;
+				last = e;
+			}
 			if (e.NoteTap == Replay.CursorSample) continue; // drawing only: that frame judged nothing
 			if (e.NoteTap == Replay.Tick)
 			{
@@ -377,15 +384,23 @@ public partial class TapGameCore : Control
 				}
 			}
 		}
-		// Between recorded positions the cursor glides (drawing only: judging always sets it from the recording first).
+		// Between recorded positions the cursor glides on a curve through its neighbours (Catmull-Rom), so ~30 samples a
+		// second still look smooth. Drawing only: judging always sets it from the recording first.
 		var prev = last ?? _replayCursorFrom;
 		if (last != null) _replayCursorFrom = last;
-		var next = cache.Skip(ReplayINT).FirstOrDefault(e => e.HasPos);
+		ReplayLegend next = null, after = null;
+		for (int i = ReplayINT; i < cache.Count && after == null; i++)
+			if (cache[i].HasPos) { if (next == null) next = cache[i]; else after = cache[i]; }
 		if (prev != null && next != null && next.T > prev.T)
-			CursorPos = new Vector2(prev.X, prev.Y).Lerp(new Vector2(next.X, next.Y), Mathf.Clamp((float)((now - prev.T) / (next.T - prev.T)), 0f, 1f));
+		{
+			float t = Mathf.Clamp((float)((now - prev.T) / (next.T - prev.T)), 0f, 1f);
+			Vector2 p1 = new(prev.X, prev.Y), p2 = new(next.X, next.Y);
+			Vector2 p0 = _replayCursorBefore is { } b ? new(b.X, b.Y) : p1, p3 = after != null ? new(after.X, after.Y) : p2;
+			CursorPos = p1.CubicInterpolate(p2, p0, p3, t);
+		}
 		else if (prev != null) CursorPos = new Vector2(prev.X, prev.Y);
 	}
-	private ReplayLegend _replayCursorFrom;
+	private ReplayLegend _replayCursorFrom, _replayCursorBefore;
 	/// <summary>Next replay input to play.</summary>
 	private int ReplayINT;
 
@@ -681,7 +696,7 @@ public partial class TapGameCore : Control
 			JudgeTick(now, delta);
 			return;
 		}
-		// Replays keep the frames that changed the judging exactly, and the cursor's path ~60 times a second for drawing.
+		// Replays keep the frames that changed the judging exactly, and the cursor's path ~30 times a second for drawing.
 		int before = JudgeStamp(now);
 		JudgeTick(now, delta);
 		bool judged = JudgeStamp(now) != before;
