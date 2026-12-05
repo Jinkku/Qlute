@@ -114,9 +114,12 @@ public partial class ApiOperator : Node
 				$"Branch: {ProjectSettings.GetSetting("application/config/branch")}",
 				$"MULTIPLIER: {Num.Str(AudioPlayer.Instance.PitchScale)}",
 				$"Mods: {ModsOperator.GetModAlias()}",
-				$"User-Agent: {AgentString}"
+				$"User-Agent: {AgentString}",
+				"Content-Type: application/octet-stream"
 			};
-			SubmitApi.Request(SettingsOperator.GetSetting("api") + "apiv2/ss", Headers,method: HttpClient.Method.Post, requestData: Replay.FileCache);
+			// The replay file as saved: text header + compressed inputs (ReplayCodec).
+			SubmitApi.RequestRaw(SettingsOperator.GetSetting("api") + "apiv2/ss", Headers,
+				method: HttpClient.Method.Post, requestDataRaw: Replay.FileBytes ?? Array.Empty<byte>());
 		}
 	}
 	/// <summary>
@@ -942,12 +945,14 @@ public partial class ApiOperator : Node
 		{
 			using var client = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
 			client.DefaultRequestHeaders.Add("User-Agent", AgentString);
+			client.DefaultRequestHeaders.Add("Qrf", "2"); // we read compressed replays: send them as stored
 			var response = await client.GetAsync(SettingsOperator.GetSetting("api") + $"apiv2/getreplay/{entry.id}");
 			if (!response.IsSuccessStatusCode) return null;
-			string data = await response.Content.ReadAsStringAsync();
-			if (!data.Contains("#BeatmapID: ")) return null; // not a replay
+			byte[] data = await response.Content.ReadAsByteArrayAsync();
+			ReplayCodec.FindData(data, out int headerEnd);
+			if (!System.Text.Encoding.UTF8.GetString(data, 0, headerEnd).Contains("#BeatmapID: ")) return null; // not a replay
 			System.IO.Directory.CreateDirectory(SettingsOperator.replaydir);
-			await System.IO.File.WriteAllTextAsync(path, data);
+			await System.IO.File.WriteAllBytesAsync(path, data);
 			Replay.Parse(path);
 			return path;
 		}

@@ -57,8 +57,7 @@ public partial class ReplaySelfTest : Node
 	{
 		_started = true;
 		string path = Value("--replay-test=");
-		var header = System.IO.File.ReadAllLines(path).Where(l => l.StartsWith('#') && l.Contains(": "))
-			.ToDictionary(l => l[1..l.IndexOf(": ")], l => l[(l.IndexOf(": ") + 2)..]);
+		var header = Replay.ReadHeader(path);
 		int id = int.Parse(header["BeatmapID"]);
 		string version = Value("--replay-test-version=");
 		int index = SettingsOperator.Beatmaps.FindIndex(b => b.BeatmapID == id && (version == null || b.Version == version));

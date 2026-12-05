@@ -52,7 +52,8 @@ public static class Replay
     public static string FilePath { get; set; }
     /// <summary>Online leaderboard score being viewed; its replay is downloaded on "Watch Replay".</summary>
     public static LeaderboardEntry OnlineEntry { get; set; }
-    public static string FileCache { get; set; }
+    /// <summary>The last saved replay file (what gets uploaded with the score).</summary>
+    public static byte[] FileBytes { get; set; }
     public static List<ReplayLegend> ReplayCache = new List<ReplayLegend>();
     public static List<ReplayInfo> Replays { get; set; } = new List<ReplayInfo>();
 
@@ -117,6 +118,7 @@ public static class Replay
                 while ((data = reader.ReadLine()) != null)
                 {
                     data = data.TrimEnd('\r');
+                    if (data == ReplayCodec.DataLine) data = ""; // compressed replay: the inputs start here
                     if (data.StartsWith("#"))
                     {
                         if (data.StartsWith("#Username: "))
@@ -197,6 +199,20 @@ public static class Replay
         {
             GD.PrintErr("[Qlute] ", err);
         }
+    }
+    /// <summary>The "#Key: value" header of a replay file, compressed or not.</summary>
+    public static Dictionary<string, string> ReadHeader(string file)
+    {
+        var header = new Dictionary<string, string>();
+        byte[] bytes = File.ReadAllBytes(file);
+        ReplayCodec.FindData(bytes, out int headerEnd);
+        foreach (string raw in System.Text.Encoding.UTF8.GetString(bytes, 0, headerEnd).TrimStart('\uFEFF').Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            int colon = line.IndexOf(": ");
+            if (line.StartsWith('#') && colon > 1) header.TryAdd(line[1..colon], line[(colon + 2)..]);
+        }
+        return header;
     }
     /// <summary>Drops characters that can't be in a file name (beatmap titles can have / : ? etc.).</summary>
     public static string CleanName(object s) => string.Concat((s?.ToString() ?? "").Split(Path.GetInvalidFileNameChars()));
@@ -281,8 +297,6 @@ public static class Replay
     {
         ReplayCache.Add(new ReplayLegend { Time = (int)Math.Floor(time), NoteTap = code, T = time, X = pos.X, Y = pos.Y, HasPos = true });
     }
-    private static string F(float v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-
     /// <summary>
     /// Saves the replay file to it's desired path.
     /// </summary>
@@ -314,26 +328,14 @@ public static class Replay
                 sb.Append($"#Multiplier: {Num.Str(AudioPlayer.Instance.PitchScale)}\n");
                 int mode = SettingsOperator.SessionConfig.GameMode;
                 sb.Append($"#Mode: {mode}\n");
-                bool precise = mode is 1 or 3; // Taiko / Tap!: exact times (round-trip floats) so the replay judges the same
-                foreach (ReplayLegend entry in ReplayCache)
-                {
-                    if (!precise) { sb.Append(entry.Time).Append(',').Append(entry.NoteTap).Append('\n'); continue; }
-                    if (entry.NoteTap == CursorSample)
-                    {
-                        var inv = System.Globalization.CultureInfo.InvariantCulture;
-                        sb.Append((int)Math.Floor(entry.T)).Append(',').Append(CursorSample).Append(',')
-                            .Append(entry.X.ToString("0.#", inv)).Append(',').Append(entry.Y.ToString("0.#", inv)).Append('\n');
-                        continue;
-                    }
-                    sb.Append(F(entry.T)).Append(',').Append(entry.NoteTap);
-                    if (entry.HasPos) sb.Append(',').Append(F(entry.X)).Append(',').Append(F(entry.Y));
-                    sb.Append('\n');
-                }
-                FileCache = sb.ToString();
+                bool precise = mode is 1 or 3; // Taiko / Tap!: exact times (float bits) so the replay judges the same
+                // Header stays text; the inputs are packed + deflated (ReplayCodec), about 6x smaller than the old text lines.
+                FileBytes = ReplayCodec.Encode(sb.ToString(), ReplayCache, precise);
 
                 using var file = Godot.FileAccess.Open(FilePath, Godot.FileAccess.ModeFlags.Write);
-                file.StoreString(FileCache);
+                file.StoreBuffer(FileBytes);
                 file.Close();
+                GD.Print($"[Qlute] Replay: {ReplayCache.Count} inputs, {FileBytes.Length / 1024f:0.0} KB");
                 Parse(FilePath);
                 if (SettingsOperator.LeaderboardType == 0)
                     ApiOperator.ReloadLeaderboard(SettingsOperator.SessionConfig.BeatmapID);
@@ -353,8 +355,13 @@ public static class Replay
     {
         ResetReplay(quiet: true);
         GD.Print("[Qlute] Loading Replay...");
-        using var file = Godot.FileAccess.Open(File, Godot.FileAccess.ModeFlags.Read);
-        string[] cache = file.GetAsText().TrimEnd('\n').Split("\n");
+        byte[] bytes;
+        using (var file = Godot.FileAccess.Open(File, Godot.FileAccess.ModeFlags.Read))
+            bytes = file?.GetBuffer((long)file.GetLength()) ?? Array.Empty<byte>();
+        // Compressed replays have a "#Data" line after the header; without it it's an old text replay, read line by line.
+        int data = ReplayCodec.FindData(bytes, out int headerEnd);
+        string text = System.Text.Encoding.UTF8.GetString(bytes, 0, data < 0 ? bytes.Length : headerEnd).TrimStart('\uFEFF');
+        string[] cache = text.TrimEnd('\n').Split("\n");
         bool columns = false, judge2 = false;
         foreach (string entry in cache)
         {
@@ -388,6 +395,17 @@ public static class Replay
             catch (Exception x)
             {
                 GD.Print(x);
+            }
+        }
+        if (data >= 0)
+        {
+            try
+            {
+                ReplayCache.AddRange(ReplayCodec.Decode(bytes, data, out _));
+            }
+            catch (Exception x)
+            {
+                GD.PrintErr($"[Qlute] Replay inputs are damaged and can't be played: {x.Message}");
             }
         }
         WatchLegacyRandom = !columns;
