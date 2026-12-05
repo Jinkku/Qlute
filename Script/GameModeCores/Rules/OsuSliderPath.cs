@@ -72,6 +72,22 @@ public sealed class OsuSliderPath
 		path.Add(InterpolateVertices(i, d1));
 	}
 
+	/// <summary>
+	/// Every path vertex with its distance along the path: the same table <see cref="PositionAt"/> and
+	/// <see cref="GetPathToProgress"/> interpolate, so progress * <see cref="Distance"/> lands on the same spot.
+	/// </summary>
+	public void GetVerticesWithDistance(List<Vector2> points, List<float> distances)
+	{
+		points.Clear();
+		distances.Clear();
+		int n = Math.Min(calculatedPath.Count, cumulativeLength.Count);
+		for (int i = 0; i < n; i++)
+		{
+			points.Add(calculatedPath[i]);
+			distances.Add((float)cumulativeLength[i]);
+		}
+	}
+
 	private void CalculatePath()
 	{
 		calculatedPath.Clear();

@@ -1371,51 +1371,17 @@ public partial class TapGameCore : Control
 			if (!o.Judged || now - o.JudgedAt <= FadeOutMs(o)) continue;
 			if (IsInstanceValid(o.BodyGroup)) o.BodyGroup.QueueFree();
 			o.BodyGroup = null;
-			o.BodyLines = null;
+			o.BodyMesh = null;
+			o.BodyMeshMaterial = null;
 			ActiveBodies.RemoveAt(i);
 		}
 	}
 
-	private static Shader _bodyShader;
+	private static Shader _bodyShader, _bodyMeshShader;
 	private static Shader BodyShader => _bodyShader ??= GD.Load<Shader>("res://Shaders/SliderBody.gdshader");
-
-	/// <summary>(encoded distance from the edge, width as a fraction of the body diameter) for each stacked body line.</summary>
-	private static readonly (float p, float w)[] LegacyLayers = BuildLegacyLayers();
-	private static readonly (float p, float w)[] QluteLayers = BuildQluteLayers();
-
-	/// <summary>Qlute's slider body: shadow (outer 7%), a thin border, then a track shaded in 16 steps towards the middle.</summary>
-	private static (float, float)[] BuildQluteLayers()
-	{
-		const int steps = 16;
-		var list = new List<(float, float)> { (0.03f, 1f), (0.09f, 0.93f) };
-		for (int k = 0; k < steps; k++) list.Add((0.12f + 0.88f * (k + 0.5f) / steps, 0.84f * (1f - (float)k / steps)));
-		return list.ToArray();
-	}
-
-	private static (float, float)[] BuildLegacyLayers()
-	{
-		const float shadow = 1f - 59f / 64f, border = 0.1875f;
-		const int steps = 8;
-		var list = new List<(float, float)> { (shadow / 2f, 1f), ((shadow + border) / 2f, 1f - shadow) };
-		for (int k = 0; k < steps; k++)
-		{
-			float p0 = border + (1f - border) * k / steps;
-			list.Add((p0 + (1f - border) / steps / 2f, 1f - p0));
-		}
-		return list.ToArray();
-	}
-
-	private static Line2D MakeBodyLine(float p) => new Line2D
-	{
-		DefaultColor = new Color(p, 0, 0, 1),
-		JointMode = Line2D.LineJointMode.Round,
-		BeginCapMode = Line2D.LineCapMode.Round,
-		EndCapMode = Line2D.LineCapMode.Round,
-		Antialiased = true,
-	};
-
-	private readonly List<Vector2> pathScratch = new();
-	private readonly List<Vector2> pointScratch = new();
+	private static Shader BodyMeshShader => _bodyMeshShader ??= GD.Load<Shader>("res://Shaders/SliderBodyMesh.gdshader");
+	private static readonly StringName SnakeFromParam = "snake_from", SnakeToParam = "snake_to";
+	private static readonly StringName CapStartParam = "cap_start", CapEndParam = "cap_end";
 
 	private void DrawSliderBody(Control c, TapObject o, float now, float alpha, float r, Color col)
 	{
@@ -1428,17 +1394,15 @@ public partial class TapGameCore : Control
 			mat.SetShaderParameter("border_colour", legacy ? skin.SliderBorder ?? Colors.White : Colors.White);
 			mat.SetShaderParameter("track_colour", legacy ? new Color(skin.SliderTrackOverride ?? col, 0.7f) : col);
 			o.BodyGroup = new CanvasGroup { Material = mat };
-			var newLayers = legacy ? LegacyLayers : QluteLayers;
-			o.BodyLines = new Line2D[newLayers.Length];
-			for (int i = 0; i < newLayers.Length; i++)
-			{
-				o.BodyLines[i] = MakeBodyLine(newLayers[i].p);
-				o.BodyGroup.AddChild(o.BodyLines[i]);
-			}
+			// The whole body is built once; snaking, moving and resizing only change uniforms and the node's transform.
+			o.BodyMeshMaterial = new ShaderMaterial { Shader = BodyMeshShader };
+			o.BodyMesh = new MeshInstance2D { Mesh = SliderBodyMesh.Build(o.Path, Radius, legacy), Material = o.BodyMeshMaterial };
+			o.BodyGroup.AddChild(o.BodyMesh);
 			Field.Bodies.AddChild(o.BodyGroup);
 			Field.Bodies.MoveChild(o.BodyGroup, 0); // later sliders sit underneath earlier ones
 			ActiveBodies.Add(o);
-			o.BodyShownCount = -1;
+			o.BodyShownFrom = o.BodyShownTo = -1;
+			o.BodyShownAlpha = -1;
 		}
 		if (o.BodyGroup == null) return;
 
@@ -1456,30 +1420,26 @@ public partial class TapGameCore : Control
 				else { p0 = spanProgress; p1 = 1; }
 			}
 		}
-		int key = (int)(p0 * 2000) * 4096 + (int)(p1 * 2000);
-		if (key != o.BodyShownCount || !Mathf.IsEqualApprox(o.ScreenPathScale, FieldScale))
+		if (p0 != o.BodyShownFrom || p1 != o.BodyShownTo)
 		{
-			o.Path.GetPathToProgress(pathScratch, p0, p1);
-			pointScratch.Clear();
-			foreach (var p in pathScratch)
-			{
-				var sp = ToScreen(o.StackedPosition + p);
-				if (pointScratch.Count == 0 || sp.DistanceTo(pointScratch[^1]) >= 1.5f) pointScratch.Add(sp);
-			}
-			if (pathScratch.Count > 0)
-			{
-				var lastPt = ToScreen(o.StackedPosition + pathScratch[^1]);
-				if (pointScratch[^1] != lastPt) pointScratch.Add(lastPt);
-			}
-			if (pointScratch.Count == 1) pointScratch.Add(pointScratch[0] + new Vector2(0.5f, 0));
-			var pts = pointScratch.ToArray();
-			foreach (var line in o.BodyLines) line.Points = pts;
-			o.BodyShownCount = key;
-			o.ScreenPathScale = FieldScale;
+			double distance = o.Path.Distance;
+			var mat = o.BodyMeshMaterial;
+			mat.SetShaderParameter(SnakeFromParam, (float)(Math.Clamp(p0, 0, 1) * distance));
+			mat.SetShaderParameter(SnakeToParam, (float)(Math.Clamp(p1, 0, 1) * distance));
+			mat.SetShaderParameter(CapStartParam, o.Path.PositionAt(p0));
+			mat.SetShaderParameter(CapEndParam, o.Path.PositionAt(p1));
+			o.BodyShownFrom = p0;
+			o.BodyShownTo = p1;
 		}
-		var layers = skin != null && o.BodyLines.Length == LegacyLayers.Length ? LegacyLayers : QluteLayers;
-		for (int i = 0; i < o.BodyLines.Length && i < layers.Length; i++) o.BodyLines[i].Width = r * 2f * layers[i].w;
-		o.BodyGroup.SelfModulate = new Color(1, 1, 1, alpha);
+		var bodyPos = ToScreen(o.StackedPosition);
+		var bodyScale = new Vector2(FieldScale, FieldScale);
+		if (o.BodyMesh.Position != bodyPos) o.BodyMesh.Position = bodyPos;
+		if (o.BodyMesh.Scale != bodyScale) o.BodyMesh.Scale = bodyScale;
+		if (alpha != o.BodyShownAlpha)
+		{
+			o.BodyGroup.SelfModulate = new Color(1, 1, 1, alpha);
+			o.BodyShownAlpha = alpha;
+		}
 	}
 
 	/// <summary>Ticks, repeat arrows and the end circle.</summary>

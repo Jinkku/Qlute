@@ -1,5 +1,6 @@
-// Slider body for the Tap! (osu!) mode. The body is drawn into a CanvasGroup as stacked round lines whose red
-// channel holds the distance from the edge (0) to the centre (1); this shader turns that into the body colours.
+// Slider body for the Tap! (osu!) mode. The body is drawn into a CanvasGroup as stacked bands (one mesh, see
+// SliderBodyMesh.gdshader) whose red channel holds the distance from the edge (0) to the centre (1); this shader turns
+// that into the body colours.
 // Skin colours (legacy): shadow, border, then the track going from darkened at the border to lightened in the middle.
 shader_type canvas_item;
 render_mode unshaded;

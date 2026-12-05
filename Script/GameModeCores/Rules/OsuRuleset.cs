@@ -111,12 +111,12 @@ public sealed class TapObject
 	public int CompletedSpins;
 	public double? SpinCompletedAt;
 
-	// Slider body visual (CanvasGroup drawn by TapGameCore)
-	public Vector2[] ScreenPath;
-	public float ScreenPathScale = -1f;
+	// Slider body visual (CanvasGroup drawn by TapGameCore; the body is one static mesh, see SliderBodyMesh)
 	public CanvasGroup BodyGroup;
-	public Line2D[] BodyLines;
-	public int BodyShownCount = -1;
+	public MeshInstance2D BodyMesh;
+	public ShaderMaterial BodyMeshMaterial;
+	public double BodyShownFrom = -1, BodyShownTo = -1;
+	public float BodyShownAlpha = -1;
 
 	public float SpinProgress => SpinsRequired == 0 ? 1f : Math.Clamp(Spin.TotalRotation / 360f / SpinsRequired, 0f, 1f);
 
