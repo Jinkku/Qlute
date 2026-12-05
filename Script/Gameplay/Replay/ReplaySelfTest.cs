@@ -16,7 +16,7 @@ public partial class ReplaySelfTest : Node
 {
 	private static readonly string[] Args = OS.GetCmdlineUserArgs();
 	private static string Value(string prefix) => Args.FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..];
-	public static bool Enabled => Value("--replay-test=") != null;
+	public static bool Enabled => Value("--replay-test=") != null || Value("--replay-codec-test=") != null;
 
 	private double _t;
 	private bool _started, _done;
@@ -27,7 +27,51 @@ public partial class ReplaySelfTest : Node
 		(Value("--replay-test-seeks=") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
 			.Select(p => p.Split(':')).Select(p => (float.Parse(p[0], CultureInfo.InvariantCulture), float.Parse(p[1], CultureInfo.InvariantCulture))));
 
-	public override void _Ready() => ProcessMode = ProcessModeEnum.Always;
+	public override void _Ready()
+	{
+		ProcessMode = ProcessModeEnum.Always;
+		if (Value("--replay-codec-test=") is { } dir) { GetTree().Quit(CodecTest(dir, Value("--replay-codec-out="))); SetProcess(false); }
+	}
+
+	/// <summary>
+	/// --replay-codec-test=&lt;folder&gt; [--replay-codec-out=&lt;folder&gt;]: every old text replay in the folder is compressed,
+	/// read back (codec + Replay.ReloadReplay) and compared input by input, bit for bit ("[CODECTEST] ok/MISMATCH").
+	/// With an out folder the compressed copies are kept there (to watch them / check them against the server).
+	/// </summary>
+	private static int CodecTest(string dir, string outDir)
+	{
+		int bad = 0;
+		if (outDir != null) System.IO.Directory.CreateDirectory(outDir);
+		foreach (string path in System.IO.Directory.GetFiles(dir, "*.qrf").OrderBy(p => p))
+		{
+			byte[] raw = System.IO.File.ReadAllBytes(path);
+			if (ReplayCodec.FindData(raw, out int headerEnd) >= 0) { GD.Print($"[CODECTEST] skip (already compressed) {path}"); continue; }
+			Replay.ReloadReplay(path);
+			var want = Replay.ReplayCache.ToList();
+			bool precise = Replay.WatchMode is 1 or 3;
+			string header = System.Text.Encoding.UTF8.GetString(raw, 0, headerEnd).TrimStart('\uFEFF').Replace("\r", "");
+			byte[] packed = ReplayCodec.Encode(header, want, precise);
+			string outPath = System.IO.Path.Combine(outDir ?? System.IO.Path.GetTempPath(), "codec-" + System.IO.Path.GetFileName(path));
+			System.IO.File.WriteAllBytes(outPath, packed);
+			Replay.ReloadReplay(outPath);
+			var got = Replay.ReplayCache.ToList();
+			string why = got.Count != want.Count ? $"count {got.Count} != {want.Count}" : null;
+			for (int i = 0; why == null && i < want.Count; i++)
+			{
+				var (a, b) = (want[i], got[i]);
+				if (a.Time != b.Time || a.NoteTap != b.NoteTap || a.HasPos != b.HasPos || Bits(a.T) != Bits(b.T) || Bits(a.X) != Bits(b.X) || Bits(a.Y) != Bits(b.Y))
+					why = $"input {i}: {a.Time},{a.NoteTap},{a.T:R},{a.X:R},{a.Y:R},{a.HasPos} != {b.Time},{b.NoteTap},{b.T:R},{b.X:R},{b.Y:R},{b.HasPos}";
+			}
+			var h = Replay.ReadHeader(outPath);
+			if (why == null && (!h.TryGetValue("BeatmapID", out var id) || id != Replay.ReadHeader(path).GetValueOrDefault("BeatmapID"))) why = "header";
+			if (outDir == null) System.IO.File.Delete(outPath);
+			if (why != null) bad++;
+			GD.Print($"[CODECTEST] {(why == null ? "ok" : "MISMATCH " + why)} mode={Replay.WatchMode ?? 0} inputs={want.Count} {raw.Length} -> {packed.Length} bytes ({100.0 * packed.Length / raw.Length:0.0}%) {System.IO.Path.GetFileName(path)}");
+		}
+		GD.Print(bad == 0 ? "[CODECTEST] all ok" : $"[CODECTEST] {bad} MISMATCH");
+		return bad == 0 ? 0 : 2;
+	}
+	private static int Bits(float f) => BitConverter.SingleToInt32Bits(f);
 
 	public override void _Process(double delta)
 	{
