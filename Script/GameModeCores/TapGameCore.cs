@@ -1246,10 +1246,10 @@ public partial class TapGameCore : Control
 		var circle = skin == null ? null : sliderHead ? skin.GetTexture("sliderstartcircle") ?? skin.GetTexture("hitcircle") : skin.GetTexture("hitcircle");
 		if (circle != null)
 		{
-			string baseName = sliderHead && skin.GetTexture("sliderstartcircle") != null ? "sliderstartcircle" : "hitcircle";
+			string overlayName = sliderHead && skin.GetTexture("sliderstartcircle") != null ? "sliderstartcircleoverlay" : "hitcircleoverlay";
 			float px = FieldScale * Diff.Scale * scale;
 			DrawTex(c, circle, pos, px, new Color(col, alpha));
-			var overlay = skin.GetTexture(baseName + "overlay");
+			var overlay = skin.GetTexture(overlayName);
 			if (!skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
 			if (!judged) DrawSkinNumber(c, skin, _skinDigits, o.ComboNumber, pos, FieldScale * Diff.Scale * 0.8f, alpha);
 			if (skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
@@ -1277,28 +1277,48 @@ public partial class TapGameCore : Control
 	private static Font NumberFont => _numberFont ??= GD.Load<Font>("res://Fonts/font-bold.otf") ?? ThemeDB.FallbackFont;
 	private static readonly Color Accent = new("#b98cff");
 	private static readonly Color Cleared = new("#8dffb8");
+	private static readonly Color SpinnerTop = new("#211838"), SpinnerBottom = new("#0c0918");
 	private static Color Top(Color c) => c.Lerp(Colors.White, 0.32f);
 	private static Color Bottom(Color c) => c.Darkened(0.32f);
 
 	/// <summary>A filled disc shaded from <paramref name="top"/> to <paramref name="bottom"/>.</summary>
 	private static void GradientDisc(Control c, Vector2 centre, float r, Color top, Color bottom, float alpha, int segments = 48)
 	{
-		var pts = new Vector2[segments];
-		var cols = new Color[segments];
+		// Draw calls copy the arrays straight away, so the same buffers serve every disc (no garbage per frame).
+		var disc = DiscScratch.TryGetValue(segments, out var cached) ? cached : DiscScratch[segments] = new Disc(segments);
 		for (int i = 0; i < segments; i++)
 		{
-			float a = Mathf.Tau * i / segments;
-			pts[i] = centre + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * r;
-			var col = top.Lerp(bottom, (Mathf.Sin(a) + 1f) / 2f);
-			cols[i] = new Color(col, col.A * alpha);
+			disc.Points[i] = centre + disc.Unit[i] * r;
+			var col = top.Lerp(bottom, (disc.Unit[i].Y + 1f) / 2f);
+			disc.Colours[i] = new Color(col, col.A * alpha);
 		}
-		c.DrawPolygon(pts, cols);
+		c.DrawPolygon(disc.Points, disc.Colours);
 	}
+
+	private sealed class Disc
+	{
+		public readonly Vector2[] Unit, Points;
+		public readonly Color[] Colours;
+		public Disc(int segments)
+		{
+			Unit = new Vector2[segments];
+			Points = new Vector2[segments];
+			Colours = new Color[segments];
+			for (int i = 0; i < segments; i++) Unit[i] = Vector2.FromAngle(Mathf.Tau * i / segments);
+		}
+	}
+	private static readonly Dictionary<int, Disc> DiscScratch = new();
+	private static readonly Vector2[] QuadScratch = new Vector2[4];
+	private static readonly Vector2[] ChevronScratch = new Vector2[3];
 
 	private static void Diamond(Control c, Vector2 p, float s, Color col)
 	{
 		if (s < 0.5f || col.A <= 0.001f) return;
-		c.DrawColoredPolygon(new[] { p + new Vector2(0, -s), p + new Vector2(s, 0), p + new Vector2(0, s), p + new Vector2(-s, 0) }, col);
+		QuadScratch[0] = p + new Vector2(0, -s);
+		QuadScratch[1] = p + new Vector2(s, 0);
+		QuadScratch[2] = p + new Vector2(0, s);
+		QuadScratch[3] = p + new Vector2(-s, 0);
+		c.DrawColoredPolygon(QuadScratch, col);
 	}
 
 	/// <summary>Text centred on a point (by its cap height), with a soft shadow.</summary>
@@ -1321,8 +1341,12 @@ public partial class TapGameCore : Control
 		c.DrawArc(pos, r * 0.74f, -Mathf.Pi * 0.83f, -Mathf.Pi * 0.17f, 24, new Color(1, 1, 1, 0.26f * alpha), Math.Max(1.5f, r * 0.1f), true);
 		float edge = Math.Max(2f, r * 0.11f);
 		c.DrawArc(pos, r - edge / 2f, 0, Mathf.Tau, 64, new Color(1, 1, 1, 0.96f * alpha), edge, true);
-		if (showNumber) CentredText(c, NumberFont, pos, number.ToString(), Math.Max(10, (int)(r * 0.82f)), new Color(1, 1, 1, alpha));
+		if (showNumber) CentredText(c, NumberFont, pos, ComboText(number), Math.Max(10, (int)(r * 0.82f)), new Color(1, 1, 1, alpha));
 	}
+
+	private static readonly string[] ComboTexts = new string[1000];
+	/// <summary>Combo numbers as text, made once each instead of every frame.</summary>
+	private static string ComboText(int n) => (uint)n < ComboTexts.Length ? ComboTexts[n] ??= n.ToString() : n.ToString();
 
 	/// <summary>A hit circle pops, leaves an expanding ring in its colour and a few sparks.</summary>
 	private static void DrawHitBurst(Control c, Vector2 pos, float r, Color col, float age)
@@ -1367,7 +1391,11 @@ public partial class TapGameCore : Control
 				var p = ToScreen(from + dir * d);
 				float s = Radius * FieldScale * 0.13f * (0.7f + 0.3f * fadeIn);
 				var n = new Vector2(-dir.Y, dir.X);
-				c.DrawColoredPolygon(new[] { p + dir * s * 1.4f, p + n * s, p - dir * s * 0.4f, p - n * s }, new Color(tint, alpha));
+				QuadScratch[0] = p + dir * s * 1.4f;
+				QuadScratch[1] = p + n * s;
+				QuadScratch[2] = p - dir * s * 0.4f;
+				QuadScratch[3] = p - n * s;
+				c.DrawColoredPolygon(QuadScratch, new Color(tint, alpha));
 			}
 		}
 	}
@@ -1494,9 +1522,9 @@ public partial class TapGameCore : Control
 			var endPos = ToScreen(o.StackedEndPosition);
 			if (endCircle != null && !(o.Tail.Judged && o.Tail.Hit && now - o.Tail.JudgedAt > 240))
 			{
-				string baseName = skin.GetTexture("sliderendcircle") != null ? "sliderendcircle" : "hitcircle";
+				string overlayName = skin.GetTexture("sliderendcircle") != null ? "sliderendcircleoverlay" : "hitcircleoverlay";
 				DrawTex(c, endCircle, endPos, px, new Color(col, alpha));
-				DrawTex(c, skin.GetTexture(baseName + "overlay"), endPos, px, new Color(1, 1, 1, alpha));
+				DrawTex(c, skin.GetTexture(overlayName), endPos, px, new Color(1, 1, 1, alpha));
 			}
 			else if (skin == null && !o.Tail.Judged)
 			{
@@ -1548,7 +1576,10 @@ public partial class TapGameCore : Control
 			{
 				var apex = tip + dir * r * (0.42f + 0.22f * k + 0.08f * (1f - nudge));
 				var col2 = new Color(1, 1, 1, alpha * (k == 0 ? 1f : 0.6f));
-				c.DrawPolyline(new[] { apex - dir * r * 0.26f + nrm * r * 0.3f, apex, apex - dir * r * 0.26f - nrm * r * 0.3f }, col2, w, true);
+				ChevronScratch[0] = apex - dir * r * 0.26f + nrm * r * 0.3f;
+				ChevronScratch[1] = apex;
+				ChevronScratch[2] = apex - dir * r * 0.26f - nrm * r * 0.3f;
+				c.DrawPolyline(ChevronScratch, col2, w, true);
 			}
 		}
 	}
@@ -1603,7 +1634,7 @@ public partial class TapGameCore : Control
 
 		// Body: a dark violet disc, a faint inner rim
 		c.DrawCircle(center + new Vector2(0, 6 * u), maxR * 1.02f, new Color(0, 0, 0, 0.3f * alpha));
-		GradientDisc(c, center, maxR, new Color("#211838"), new Color("#0c0918"), 0.88f * alpha, 96);
+		GradientDisc(c, center, maxR, SpinnerTop, SpinnerBottom, 0.88f * alpha, 96);
 		c.DrawArc(center, maxR, 0, Mathf.Tau, 128, new Color(tone, 0.55f * alpha), Math.Max(2f, 3 * u), true);
 
 		// Ring of dashes that turns with the player's spinning
