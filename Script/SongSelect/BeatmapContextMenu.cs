@@ -11,11 +11,6 @@ public partial class BeatmapContextMenu : PanelContainer
 	{
 		SettingsOperator = GetNode<SettingsOperator>("/root/SettingsOperator");
 		EditNode = GetNode<Button>("ContextSections/Edit");
-		#if DEBUG
-			EditNode.Visible = true;
-		#else
-			EditNode.Visible = false;
-		#endif
 		BuildCollectionsEntry();
 	}
 
