@@ -244,16 +244,6 @@ theme_override_styles/hover = SubResource("StyleBoxFlat_ujy7e")
 theme_override_styles/focus = SubResource("StyleBoxEmpty_wk53w")
 text = "Game"
 
-[node name="Sprites" type="Button" parent="ToolBar/VBoxContainer/PartA/ViewPoints/GameplayViewpoints" unique_id=348308535]
-custom_minimum_size = Vector2(100, 0)
-layout_mode = 2
-tooltip_text = "Change the feel."
-theme_override_styles/normal = SubResource("StyleBoxFlat_17725")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_yvt2e")
-theme_override_styles/hover = SubResource("StyleBoxFlat_ujy7e")
-theme_override_styles/focus = SubResource("StyleBoxEmpty_wk53w")
-text = "Sprites"
-
 [node name="Settings" type="Button" parent="ToolBar/VBoxContainer/PartA/ViewPoints/GameplayViewpoints" unique_id=509786375]
 custom_minimum_size = Vector2(100, 0)
 layout_mode = 2
