@@ -211,6 +211,7 @@ public partial class TapGameCore : Control
 
 		HitOffsets.Reset();
 		if (SettingsOperator.SessionConfig.BeatmapURL != null) ReloadBeatmap(SettingsOperator.SessionConfig.BeatmapURL.ToString());
+		WarmSkin();
 		if (Objects.Count > 0) CursorPos = Objects[0].StackedPosition;
 
 		Auto = ModsOperator.Mods["auto"];
@@ -1017,6 +1018,43 @@ public partial class TapGameCore : Control
 
 	private bool HasSkinCursor => LSkin?.GetTexture("cursor") != null;
 
+	// ── Skin elements: looked up (and loaded from disk) before the map starts, not the first time they show up ──
+	private static readonly string[] TapSkinElements =
+	{
+		"hitcircle", "hitcircleoverlay", "sliderstartcircle", "sliderstartcircleoverlay", "sliderendcircle",
+		"sliderendcircleoverlay", "approachcircle", "followpoint", "sliderscorepoint", "reversearrow", "sliderb-nd",
+		"cursor", "cursortrail", "cursormiddle", "spinner-background", "spinner-metre", "spinner-circle", "spinner-glow",
+		"spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle", "spinner-spin",
+		"spinner-clear",
+	};
+	private static readonly string[] JudgementNames = { "hit300", "hit100", "hit50", "hit0" };
+	private LegacySkin _warmSkin;
+	private SkinTexture[] _skinDigits;
+	private List<SkinTexture> _sliderBallFrames, _followCircleFrames;
+	private readonly List<SkinTexture>[] _judgementFrames = new List<SkinTexture>[4];
+
+	/// <summary>Loads every skin image Tap! can draw now, so none is read from disk and decoded in the middle of a song.</summary>
+	private void WarmSkin()
+	{
+		var skin = LSkin;
+		_warmSkin = skin;
+		if (skin == null) return;
+		foreach (var name in TapSkinElements) skin.GetTexture(name);
+		_skinDigits = new SkinTexture[10];
+		for (int d = 0; d < 10; d++) _skinDigits[d] = skin.GetTexture($"{skin.HitCirclePrefix}-{d}");
+		_sliderBallFrames = skin.GetAnimation("sliderb", true, "");
+		_followCircleFrames = skin.GetAnimation("sliderfollowcircle", true);
+		for (int i = 0; i < JudgementNames.Length; i++) _judgementFrames[i] = skin.GetAnimation(JudgementNames[i], true);
+	}
+
+	/// <summary>The current skin, warmed up (again, if it was changed since).</summary>
+	private LegacySkin WarmedSkin()
+	{
+		var skin = LSkin;
+		if (skin != _warmSkin) WarmSkin();
+		return skin;
+	}
+
 	/// <summary>Draws a skin texture centred on <paramref name="centre"/>; <paramref name="pxPerUnit"/> = screen px per SD pixel.</summary>
 	private static void DrawTex(Control c, SkinTexture t, Vector2 centre, float pxPerUnit, Color mod, float rotation = 0f)
 	{
@@ -1038,7 +1076,7 @@ public partial class TapGameCore : Control
 		float now = gametime;
 		float r = Radius * FieldScale;
 		var font = ThemeDB.FallbackFont;
-		var skin = LSkin;
+		var skin = WarmedSkin();
 		SweepSliderBodies(now);
 
 		// Visible range, drawn back-to-front so earlier objects sit on top
@@ -1113,8 +1151,7 @@ public partial class TapGameCore : Control
 			var sp = ToScreen(pos);
 			if (skin != null)
 			{
-				string name = result switch { OsuResult.Great => "hit300", OsuResult.Ok => "hit100", OsuResult.Meh => "hit50", _ => "hit0" };
-				var frames = skin.GetAnimation(name, true);
+				var frames = _judgementFrames[result switch { OsuResult.Great => 0, OsuResult.Ok => 1, OsuResult.Meh => 2, _ => 3 }];
 				var tex = skin.FrameAt(frames, age, false);
 				if (tex != null)
 				{
@@ -1214,7 +1251,7 @@ public partial class TapGameCore : Control
 			DrawTex(c, circle, pos, px, new Color(col, alpha));
 			var overlay = skin.GetTexture(baseName + "overlay");
 			if (!skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
-			if (!judged) DrawSkinNumber(c, skin, o.ComboNumber, pos, FieldScale * Diff.Scale * 0.8f, alpha);
+			if (!judged) DrawSkinNumber(c, skin, _skinDigits, o.ComboNumber, pos, FieldScale * Diff.Scale * 0.8f, alpha);
 			if (skin.HitCircleOverlayAboveNumber) DrawTex(c, overlay, pos, px, new Color(1, 1, 1, alpha));
 			return;
 		}
@@ -1335,23 +1372,26 @@ public partial class TapGameCore : Control
 		}
 	}
 
-	/// <summary>Combo number from the skin's HitCirclePrefix digits, with HitCircleOverlap.</summary>
-	private static void DrawSkinNumber(Control c, LegacySkin skin, int number, Vector2 centre, float px, float alpha)
+	/// <summary>Combo number from the skin's HitCirclePrefix digits (<paramref name="digitTex"/>, 0-9), with HitCircleOverlap.</summary>
+	private static void DrawSkinNumber(Control c, LegacySkin skin, SkinTexture[] digitTex, int number, Vector2 centre, float px, float alpha)
 	{
-		var digits = number.ToString();
-		var texs = new SkinTexture[digits.Length];
+		if (digitTex == null || number < 0) return;
+		Span<int> digits = stackalloc int[10]; // least significant first
+		int count = 0;
+		do { digits[count++] = number % 10; number /= 10; } while (number > 0 && count < digits.Length);
 		float width = 0;
-		for (int i = 0; i < digits.Length; i++)
+		for (int i = 0; i < count; i++)
 		{
-			texs[i] = skin.GetTexture($"{skin.HitCirclePrefix}-{digits[i]}");
-			if (texs[i] == null) return;
-			width += texs[i].Size.X * px;
+			var t = digitTex[digits[i]];
+			if (t == null) return;
+			width += t.Size.X * px;
 		}
 		float overlap = skin.HitCircleOverlap * px;
-		width -= overlap * (digits.Length - 1);
+		width -= overlap * (count - 1);
 		float x = centre.X - width / 2f;
-		foreach (var t in texs)
+		for (int i = count - 1; i >= 0; i--)
 		{
+			var t = digitTex[digits[i]];
 			var size = t.Size * px;
 			c.DrawTextureRect(t.Texture, new Rect2(new Vector2(x, centre.Y - size.Y / 2f), size), false, new Color(1, 1, 1, alpha));
 			x += size.X - overlap;
@@ -1518,7 +1558,7 @@ public partial class TapGameCore : Control
 		var ballU = o.BallAt(now);
 		var ball = ToScreen(ballU);
 		float px = FieldScale * Diff.Scale;
-		var frames = skin?.GetAnimation("sliderb", true, "");
+		var frames = skin != null ? _sliderBallFrames : null;
 		if (frames != null && frames.Count > 0)
 		{
 			var ahead = o.BallAt(now + 10);
@@ -1528,12 +1568,12 @@ public partial class TapGameCore : Control
 			DrawTex(c, skin.FrameAt(frames, now - o.StartTime), ball, px, ballColour, angle);
 			if (o.Tracking)
 			{
-				var follow = skin.FrameAt(skin.GetAnimation("sliderfollowcircle", true), now - o.StartTime);
+				var follow = skin.FrameAt(_followCircleFrames, now - o.StartTime);
 				DrawTex(c, follow, ball, px, Colors.White);
 			}
 			return;
 		}
-		var followTex = o.Tracking ? skin?.FrameAt(skin.GetAnimation("sliderfollowcircle", true), now - o.StartTime) : null;
+		var followTex = o.Tracking ? skin?.FrameAt(_followCircleFrames, now - o.StartTime) : null;
 		if (followTex != null) DrawTex(c, followTex, ball, px, Colors.White);
 		else if (o.Tracking)
 		{
